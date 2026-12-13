@@ -360,6 +360,28 @@ public final class Library {
         return playlist
     }
 
+    /// Create or refresh the local playlist mirroring an external source (a downloaded
+    /// Spotify playlist): first download creates it in the gallery, re-downloading the
+    /// same source replaces its name/order/songs in place (snapshot semantics) instead
+    /// of duplicating it. Cover, pins, created date and manual memberships of OTHER
+    /// playlists are untouched; deleting this playlist never deletes downloads.
+    @discardableResult
+    public func upsertUserPlaylist(sourceId: String, named name: String, songs: [Song]) -> UserPlaylist {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedName = trimmed.isEmpty ? "New Playlist" : trimmed
+        if let existing = userPlaylists.first(where: { $0.sourceId == sourceId }) {
+            editPlaylist(existing.id) { playlist in
+                playlist.name = resolvedName
+                playlist.songs = Self.unique(songs)
+            }
+            return userPlaylist(existing.id) ?? existing
+        }
+        let playlist = UserPlaylist(name: resolvedName, songs: Self.unique(songs), sourceId: sourceId)
+        userPlaylists.insert(playlist, at: 0)
+        save()
+        return playlist
+    }
+
     public func renamePlaylist(_ id: UUID, to name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
@@ -948,13 +970,17 @@ public struct UserPlaylist: Identifiable, Hashable, Codable, Sendable {
     public var hasCover = false
     /// Bumped whenever the photo changes, so a cached image is never shown as the new one.
     public var coverVersion = 0
+    /// External source this playlist mirrors (e.g. "spotify-playlist:<id>"), if any:
+    /// re-downloading that source updates this copy instead of duplicating it.
+    public var sourceId: String?
 
-    public init(id: UUID = UUID(), name: String, songs: [Song] = [], created: Date = Date()) {
+    public init(id: UUID = UUID(), name: String, songs: [Song] = [], created: Date = Date(), sourceId: String? = nil) {
         self.id = id
         self.name = name
         self.songs = songs
         self.created = created
         modified = created
+        self.sourceId = sourceId
     }
 
     public init(from decoder: Decoder) throws {
@@ -967,6 +993,7 @@ public struct UserPlaylist: Identifiable, Hashable, Codable, Sendable {
         summary = try container.decodeIfPresent(String.self, forKey: .summary)
         hasCover = try container.decodeIfPresent(Bool.self, forKey: .hasCover) ?? false
         coverVersion = try container.decodeIfPresent(Int.self, forKey: .coverVersion) ?? 0
+        sourceId = try container.decodeIfPresent(String.self, forKey: .sourceId)
     }
 
     public var duration: TimeInterval { songs.compactMap(\.duration).reduce(0, +) }

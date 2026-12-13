@@ -627,6 +627,22 @@ public final class Player {
                 prepareNext()
                 armCrossfade()
             } catch is CancellationError {
+            } catch let error as MusicError where error == .botCheck && retried.insert(item.id).inserted {
+                // YouTube rechazo el token dos veces seguidas (ver StreamResolver):
+                // un fallo temporal/token malo no debe enseñar el banner al primer
+                // intento. Pausa corta para que el muro temporal se levante, rotacion
+                // a un token fresco (como en recover) y UN reintento de carga; si
+                // tambien falla, handleLoadFailure enseña el banner como siempre.
+                // Sin pausa ni rotacion, el Retry manual reintentaba con el token
+                // ya rechazado y volvia a fallar igual (bug en dispositivo).
+                let gen = token
+                let songId = item.song.id
+                Task {
+                    try? await Task.sleep(for: .seconds(3))
+                    await music.streamFailed(songId)
+                    guard gen == generation, queue.current?.id == item.id else { return }
+                    loadCurrent(at: position, fadeIn: fadeIn)
+                }
             } catch {
                 guard token == generation, queue.current?.id == item.id else { return }
                 handleLoadFailure(error, for: item)

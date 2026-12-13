@@ -251,8 +251,17 @@ public final class Downloads {
                     continue
                 }
                 // Offline or refused: wait its turn again a little later, longer each time.
+                // botCheck es especial: este ciclo ya intento el token guardado y uno
+                // fresco, y el fresco quedo guardado pese a ser rechazado, asi que el
+                // siguiente ciclo desperdiciaria su primer intento en el mismo token.
+                // Espera minima mayor (30 s) y rotacion tras la pausa: el proximo ciclo
+                // estrena token (concurrentes se deduplican en VisitorIdentity).
+                let refusedIdentity = (error as? MusicError) == .botCheck
                 states[id] = .waiting
-                try? await Task.sleep(for: delay)
+                try? await Task.sleep(for: refusedIdentity ? max(delay, .seconds(30)) : delay)
+                if refusedIdentity && !Task.isCancelled {
+                    await music.streamFailed(id)
+                }
                 delay = min(delay * 2, .seconds(300))
             }
         }

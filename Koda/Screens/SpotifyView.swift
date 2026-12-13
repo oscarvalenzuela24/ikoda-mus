@@ -512,6 +512,11 @@ struct SpotifyPlaylistDetailView: View {
             message = "Sin versiones descargables en YouTube para esta playlist.\(detail)"
             return
         }
+        // La playlist descargada queda en la galeria de playlists (Biblioteca):
+        // crear o refrescar su copia local espejo de esta playlist de Spotify.
+        // No depende de que los bytes terminen: la fila muestra el estado de
+        // descarga en vivo y suena en cuanto cada cancion este lista.
+        app.library.upsertUserPlaylist(sourceId: "spotify-playlist:\(playlist.id)", named: playlist.name, songs: allSongs)
         // Letras para lo que ya estaba descargado (lo nuevo lo calienta el
         // hook de Downloads al terminar cada cancion). En segundo plano.
         let already = allSongs.filter { app.downloads.state(of: $0) == .downloaded }
@@ -526,6 +531,7 @@ struct SpotifyPlaylistDetailView: View {
         }
         let unresolved = tracks.count - allSongs.count
         var finalMessage = queuedFresh > 0 ? "\(queuedFresh) canciones en cola de descarga." : "Esas canciones ya estaban descargadas."
+        finalMessage += " Tambien en tu galeria de playlists."
         if unresolved > 0 {
             finalMessage += " Sin version en YouTube: \(unresolved)"
             if let detail = app.spotifyPlayback.lastResolveError { finalMessage += " (\(detail))" }
