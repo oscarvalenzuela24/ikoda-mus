@@ -27,17 +27,21 @@ public enum SmartCropLoader {
     /// Generaciones en vuelo por hash: Now Playing, la pantalla completa y la
     /// Lock Screen piden lo mismo a la vez y no deben generar tres veces.
     private actor InFlight {
-        private var tasks: [String: Task<(square: URL?, tall: URL?), Never>] = [:]
+        private var claimed: Set<String> = []
 
-        func task(for key: String, create: () -> Task<(square: URL?, tall: URL?), Never>) -> Task<(square: URL?, tall: URL?), Never> {
-            if let existing = tasks[key] { return existing }
-            let task = create()
-            tasks[key] = task
-            return task
+        /// True si esta llamada pasa a ser la duena de la generacion.
+        func claim(_ key: String) -> Bool {
+            if claimed.contains(key) { return false }
+            claimed.insert(key)
+            return true
         }
 
-        func remove(_ key: String) {
-            tasks.removeValue(forKey: key)
+        func isClaimed(_ key: String) -> Bool {
+            claimed.contains(key)
+        }
+
+        func release(_ key: String) {
+            claimed.remove(key)
         }
     }
 
@@ -62,15 +66,23 @@ public enum SmartCropLoader {
         if exists(squareURL), let finalTall {
             return (squareURL, finalTall)
         }
-        let task = await inFlight.task(for: hash) {
-            Task.detached(priority: .utility) {
-                ArtworkVideoMaker.makeClips(image: image, hash: hash, dir: directory)
-                let tall = exists(tallB) ? tallB : (exists(tallA) ? tallA : nil)
-                return (exists(squareURL) ? squareURL : nil, tall)
+        if await inFlight.claim(hash) == false {
+            // Otro llamante (Now Playing / pantalla completa / Lock Screen)
+            // esta generando esta misma portada: se espera a que libere.
+            var waited = 0
+            while await inFlight.isClaimed(hash), waited < 150 {
+                try? await Task.sleep(for: .milliseconds(200))
+                waited += 1
             }
+            let tall = exists(tallB) ? tallB : (exists(tallA) ? tallA : nil)
+            return (exists(squareURL) ? squareURL : nil, tall)
         }
-        let result = await task.value
-        await inFlight.remove(hash)
+        let result = await Task.detached(priority: .utility) {
+            ArtworkVideoMaker.makeClips(image: image, hash: hash, dir: directory)
+            let tall = exists(tallB) ? tallB : (exists(tallA) ? tallA : nil)
+            return (exists(squareURL) ? squareURL : nil, tall)
+        }.value
+        await inFlight.release(hash)
         prune(directory: directory, maxBytes: 400_000_000)
         return result
     }
