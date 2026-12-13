@@ -189,9 +189,9 @@ struct VolumeSlider: View {
             return Float(ext.volumePercent ?? 0) / 100
         }
         #if os(iOS)
-        Platform.isMac ? player.volume : volume.level
+        return Platform.isMac ? player.volume : volume.level
         #else
-        player.volume
+        return player.volume
         #endif
     }
 
