@@ -76,9 +76,18 @@ final class PaletteModel {
     func load(_ artwork: Artwork?) async {
         guard let url = artwork?.url(pixels: 200), url != loadedFor else { return }
         loadedFor = url
-        guard let image = await ImagePipeline.shared.image(url, pixels: 200) else { return }
+        guard let image = await ImagePipeline.shared.image(url, pixels: 200) else {
+            if loadedFor == url { loadedFor = nil }
+            return
+        }
         let next = PaletteExtractor.palette(for: image)
         guard loadedFor == url else { return }
         withAnimation(.easeInOut(duration: 0.6)) { palette = next }
+    }
+
+    /// Session ended: colours fall back instead of lingering into the next one.
+    func reset() {
+        loadedFor = nil
+        palette = .fallback
     }
 }

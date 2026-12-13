@@ -53,6 +53,7 @@ final class SpotifyExternalSessionController {
     private var queueWanted = false
     /// Generacion de sesion: lo en vuelo de una sesion anterior no pisa la nueva.
     private var sessionGeneration = 0
+    private var adoptionInFlight = false
     private var progressMs: Double = 0
     private var fetchedAt: Date = .distantPast
     private var emptyPolls = 0
@@ -135,16 +136,26 @@ final class SpotifyExternalSessionController {
         queueTracks = []
         queueNote = nil
         queueWanted = false
+        likedFetchInFlight = false
+        volumeGeneration += 1
+        volumeTask?.cancel()
+        volumeTask = nil
+        palette.reset()
         lastError = nil
     }
 
     /// Adopcion al volver a la app: si Spotify ya suena fuera, se refleja.
     /// Nunca sobre una cancion local sonando, ni sobre el DJ web, ni su propio device.
     func refreshFromSystem() async {
-        guard !isActive, webDJ?.isActive != true, webDJ?.isStarting != true,
-              auth.isConnected, !player.wantsToPlay,
-              let state = try? await api.currentlyPlaying(), state.isPlaying,
+        guard !isActive, !adoptionInFlight, webDJ?.isActive != true, webDJ?.isStarting != true,
+              auth.isConnected, !player.wantsToPlay else { return }
+        adoptionInFlight = true
+        defer { adoptionInFlight = false }
+        guard let state = try? await api.currentlyPlaying(), state.isPlaying,
               !state.deviceId.isEmpty, state.deviceName != "mus DJ" && state.deviceName != "Koda DJ" else { return }
+        // Revalidar tras la red: durante la espera pudo arrancar el DJ web o una cancion local.
+        guard !isActive, webDJ?.isActive != true, webDJ?.isStarting != true,
+              auth.isConnected, !player.wantsToPlay else { return }
         begin(deviceId: state.deviceId, name: state.deviceName)
         apply(state)
     }
@@ -212,14 +223,16 @@ final class SpotifyExternalSessionController {
         if currentTrackLiked == nil, !likedFetchInFlight, !trackId.isEmpty {
             likedFetchInFlight = true
             let likedTrackId = trackId
+            let likedGeneration = sessionGeneration
             Task { @MainActor in
                 do {
                     let liked = try await api.trackLiked(likedTrackId)
+                    guard sessionGeneration == likedGeneration else { return }
                     likedFetchInFlight = false
                     if trackId == likedTrackId { currentTrackLiked = liked }
                 } catch {
                     // Queda nil (boton atenuado): se reintenta en el siguiente sondeo.
-                    likedFetchInFlight = false
+                    if sessionGeneration == likedGeneration { likedFetchInFlight = false }
                 }
             }
         }
@@ -385,6 +398,7 @@ final class SpotifyExternalSessionController {
                 return
             }
             try await api.next(deviceId: target)
+            guard isActive, sessionGeneration == generation else { return }
             queueNote = nil
             try? await Task.sleep(for: .milliseconds(1200))
             guard isActive, sessionGeneration == generation else { return }
@@ -401,12 +415,13 @@ final class SpotifyExternalSessionController {
     func setLikedFromUI(_ liked: Bool) {
         guard isActive, !trackId.isEmpty else { return }
         let tid = trackId
+        let generation = sessionGeneration
         currentTrackLiked = liked
         Task { @MainActor in
             do {
                 try await api.setTrackLiked(tid, liked: liked)
             } catch {
-                if trackId == tid { currentTrackLiked = !liked }
+                if trackId == tid, sessionGeneration == generation { currentTrackLiked = !liked }
             }
         }
     }

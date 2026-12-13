@@ -438,7 +438,8 @@
 				ENABLE_HARDENED_RUNTIME = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "KodaWidgets-Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = Koda;
+				INFOPLIST_KEY_CFBundleName = mus;
+				INFOPLIST_KEY_CFBundleDisplayName = mus;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -472,7 +473,8 @@
 				ENABLE_HARDENED_RUNTIME = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "KodaWidgets-Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = Koda;
+				INFOPLIST_KEY_CFBundleName = mus;
+				INFOPLIST_KEY_CFBundleDisplayName = mus;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -509,7 +511,8 @@
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Koda-Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = Koda;
+				INFOPLIST_KEY_CFBundleName = mus;
+				INFOPLIST_KEY_CFBundleDisplayName = mus;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.music";
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/../Frameworks";
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
@@ -542,7 +545,8 @@
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Koda-Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = Koda;
+				INFOPLIST_KEY_CFBundleName = mus;
+				INFOPLIST_KEY_CFBundleDisplayName = mus;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.music";
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/../Frameworks";
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
@@ -687,7 +691,8 @@
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Koda-Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = Koda;
+				INFOPLIST_KEY_CFBundleName = mus;
+				INFOPLIST_KEY_CFBundleDisplayName = mus;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.music";
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]" = YES;
@@ -732,7 +737,8 @@
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Koda-Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = Koda;
+				INFOPLIST_KEY_CFBundleName = mus;
+				INFOPLIST_KEY_CFBundleDisplayName = mus;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.music";
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]" = YES;
@@ -774,7 +780,8 @@
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "KodaWidgets-Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = Koda;
+				INFOPLIST_KEY_CFBundleName = mus;
+				INFOPLIST_KEY_CFBundleDisplayName = mus;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -808,7 +815,8 @@
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "KodaWidgets-Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = Koda;
+				INFOPLIST_KEY_CFBundleName = mus;
+				INFOPLIST_KEY_CFBundleDisplayName = mus;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -842,7 +850,8 @@
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "KodaShare-Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = Koda;
+				INFOPLIST_KEY_CFBundleName = mus;
+				INFOPLIST_KEY_CFBundleDisplayName = mus;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -876,7 +885,8 @@
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "KodaShare-Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = Koda;
+				INFOPLIST_KEY_CFBundleName = mus;
+				INFOPLIST_KEY_CFBundleDisplayName = mus;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",

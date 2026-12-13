@@ -16,8 +16,6 @@ public final class SpotifyPlayback {
 
     /// trackId de Spotify -> cancion ya resuelta: no se busca dos veces.
     @ObservationIgnored private var cache: [String: Song] = [:]
-    /// La cola de Spotify que esta sonando aqui (se fija solo si arranca bien).
-    public private(set) var localQueue: [SpotifyTrack] = []
     /// Generacion de la ultima orden: lo resuelto en segundo plano solo se
     /// encola si su orden sigue vigente. Se incrementa AL ENTRAR, asi manda
     /// el ultimo toque, no el ultimo en terminar de resolver.
@@ -97,7 +95,7 @@ public final class SpotifyPlayback {
     /// El id de Spotify de una cancion ya resuelta (para enviarla a un dispositivo).
     public func spotifyTrackID(for song: Song?) -> String? {
         guard let song else { return nil }
-        return cache.first { $0.value.id == song.id }?.key
+        return cache.filter { $0.value.id == song.id }.keys.sorted().first
     }
 
     /// Reproduce pistas del catalogo aqui, desde `startIndex`: suena la primera
@@ -111,7 +109,6 @@ public final class SpotifyPlayback {
         if shuffled { window.shuffle() }
         guard let (firstIndex, first) = await firstResolved(window, generation: generation) else { return false }
         guard playGeneration == generation else { return false }
-        localQueue = tracks
         player.play([first])
         player.queueReserved = true
         let rest = Array(window.dropFirst(firstIndex + 1))
@@ -153,10 +150,11 @@ public final class SpotifyPlayback {
         var window = Array(tracks.prefix(60))
         if shuffled { window.shuffle() }
         guard let (firstIndex, first) = await firstResolved(window, generation: generation) else {
-            throw SpotifyError.unresolved("la sesion del DJ en YouTube Music")
+            throw playGeneration == generation
+                ? SpotifyError.unresolved("la sesion del DJ en YouTube Music")
+                : SpotifyError.cancelled
         }
         guard playGeneration == generation else { throw SpotifyError.cancelled }
-        localQueue = tracks
         player.play([first])
         player.queueReserved = true
         let rest = Array(window.dropFirst(firstIndex + 1))
@@ -209,7 +207,7 @@ public final class SpotifyPlayback {
             while index < rest.count {
                 // Ritmo de bateria: no resolver todo de golpe. Se continua
                 // cuando quedan pocas en espera (minutos de margen, sin huecos).
-                while index > 0, player.upcoming.count > 3, self.playGeneration == generation {
+                while index > 0, player.upcoming.count > 3, self.playGeneration == generation, !player.externalSessionOwnsNowPlaying {
                     // Si la cola ya no es la nuestra, no seguir esperando ni resolviendo.
                     let idsNow = Set(([player.current?.id].compactMap { $0 }) + player.upcoming.map(\.song.id))
                     guard !idsNow.isDisjoint(with: expected) else { return }
@@ -219,7 +217,7 @@ public final class SpotifyPlayback {
                       !Set(([player.current?.id].compactMap { $0 }) + player.upcoming.map(\.song.id)).isDisjoint(with: expected) else { return }
                 let chunk = Array(rest[index..<min(index + 8, rest.count)])
                 let songs = await self.resolveQueue(chunk, shouldContinue: { [weak self] in
-                    self?.playGeneration == generation
+                    self?.playGeneration == generation && !player.externalSessionOwnsNowPlaying
                 })
                 guard self.playGeneration == generation,
                       !Set(([player.current?.id].compactMap { $0 }) + player.upcoming.map(\.song.id)).isDisjoint(with: expected) else { return }

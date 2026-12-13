@@ -362,10 +362,10 @@ struct HomeView: View {
         #endif
         .refreshable {
             await app.music.clearPageCache()
-            await load()
-            if app.spotifyAuth.isConnected {
-                await app.spotifyCatalogue.refresh(force: true)
-            }
+            async let homeLoad: Void = load()
+            async let catalogueLoad: Void = app.spotifyAuth.isConnected ? app.spotifyCatalogue.refresh(force: true) : ()
+            _ = await homeLoad
+            _ = await catalogueLoad
         }
         // A snapshot from the last launch shows at once; the fresh Home replaces it in place.
         .task { if model.needsRefresh { await load() } }

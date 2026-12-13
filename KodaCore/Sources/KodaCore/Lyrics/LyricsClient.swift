@@ -39,7 +39,7 @@ public struct LyricsClient: Sendable {
 
     /// Lyrics for `song` from the given services, ranked in the order given.
     public func lyrics(for song: Song, sources: [LyricsSource] = LyricsSource.allCases) async -> Lyrics? {
-        guard !sources.isEmpty else { return nil }
+        guard !sources.isEmpty, !song.title.isEmpty, !song.artistLine.isEmpty else { return nil }
         let key = song.id + "|" + sources.map(\.rawValue).joined(separator: ",")
         if let cached = await Self.cache[key] { return cached }
         let query = Query(title: song.title, artist: song.artists.first?.name ?? song.artistLine,
@@ -47,6 +47,12 @@ public struct LyricsClient: Sendable {
         let found = await best(query, sources: sources)
         if let found { await Self.cache.store(found, for: key) }
         return found
+    }
+
+    /// Si la letra ya esta guardada (memoria o disco): para recalientar solo lo que falta.
+    public func isCached(song: Song, sources: [LyricsSource] = LyricsSource.allCases) async -> Bool {
+        let key = song.id + "|" + sources.map(\.rawValue).joined(separator: ",")
+        return await Self.cache[key] != nil
     }
 
     /// Forget lyrics found this session, so the next look asks the services again.
@@ -227,11 +233,20 @@ private actor LyricsCache {
         diskOrder = Array(decoded.keys)
     }
 
+    private var saveTask: Task<Void, Never>?
+
+    /// Guardado diferido: copia en el actor, codifica y escribe fuera (no bloquea busquedas).
     private func save() {
+        let snapshot = diskEntries
         let url = fileURL
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if let data = try? JSONEncoder().encode(diskEntries) {
-            try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        saveTask?.cancel()
+        saveTask = Task.detached(priority: .utility) {
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled else { return }
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if let data = try? JSONEncoder().encode(snapshot) {
+                try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            }
         }
     }
 
@@ -239,7 +254,9 @@ private actor LyricsCache {
         loadIfNeeded()
         if let hit = entries[id] { return hit }
         guard let stored = diskEntries[id] else { return nil }
-        // Promote to memory like a fresh find.
+        // Promote to memory like a fresh find; en disco tambien cuenta como uso reciente.
+        diskOrder.removeAll { $0 == id }
+        diskOrder.append(id)
         if entries[id] == nil { order.append(id) }
         entries[id] = stored
         if order.count > Self.memoryCap { entries[order.removeFirst()] = nil }
@@ -248,6 +265,8 @@ private actor LyricsCache {
 
     func clear() {
         loadIfNeeded()
+        saveTask?.cancel()
+        saveTask = nil
         entries = [:]
         order = []
         diskEntries = [:]
@@ -260,10 +279,14 @@ private actor LyricsCache {
         if entries[id] == nil { order.append(id) }
         entries[id] = lyrics
         if order.count > Self.memoryCap { entries[order.removeFirst()] = nil }
-        if diskEntries[id] == nil { diskOrder.append(id) }
-        diskEntries[id] = lyrics
-        while diskOrder.count > Self.diskCap { diskEntries[diskOrder.removeFirst()] = nil }
-        save()
+        // Solo a disco si los tiempos son finitos: un inf envenenaria todo el archivo.
+        if Self.allFinite(lyrics) {
+            diskOrder.removeAll { $0 == id }
+            diskOrder.append(id)
+            diskEntries[id] = lyrics
+            while diskOrder.count > Self.diskCap { diskEntries[diskOrder.removeFirst()] = nil }
+            save()
+        }
     }
 }
 
@@ -288,5 +311,20 @@ public enum LyricsSource: String, CaseIterable, Codable, Sendable, Identifiable 
         case .betterLyrics: "Word-by-word, from several catalogues"
         case .lrclib: "Line-by-line and plain lyrics, community-made"
         }
+    /// Tiempos finitos en toda la letra (un inf de un proveedor no debe entrar).
+    private static func allFinite(_ lyrics: Lyrics) -> Bool {
+        switch lyrics {
+        case .plain:
+            return true
+        case .synced(let lines):
+            return lines.allSatisfy { line in
+                line.time.isFinite
+                    && (line.end?.isFinite ?? true)
+                    && line.words.allSatisfy { $0.start.isFinite && $0.end.isFinite }
+                    && line.background.allSatisfy { $0.start.isFinite && $0.end.isFinite }
+            }
+        }
+    }
+
     }
 }

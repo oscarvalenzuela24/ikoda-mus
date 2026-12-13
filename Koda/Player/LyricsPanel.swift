@@ -17,6 +17,7 @@ struct LyricsPanel: View {
     /// La cancion efectiva: la externa (portadora) o la local.
     private var effectiveSong: Song? {
         if let ext = external {
+            guard !ext.trackId.isEmpty else { return nil }
             return Song(id: "spotify:\(ext.trackId)", title: ext.stateTitle, artistLine: ext.stateArtist,
                         artists: [], album: ext.albumTitle.map { AlbumRef(id: "", title: $0) },
                         duration: ext.durationSec > 0 ? ext.durationSec : nil, artwork: ext.artwork)
@@ -47,7 +48,10 @@ struct LyricsPanel: View {
         }
         .frame(maxHeight: .infinity)
         .task(id: LyricsRequest(songId: effectiveSong?.id, sources: app.settings.lyricsSources)) {
-            guard let song = effectiveSong else { state = .loaded(nil); return }
+            guard let song = effectiveSong else {
+                if external == nil { state = .loaded(nil) }
+                return
+            }
             let wantedId = song.id
             state = .loading
             let found = await app.lyrics.lyrics(for: song, sources: app.settings.lyricsSources)

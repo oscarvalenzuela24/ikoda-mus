@@ -38,7 +38,7 @@ struct NowPlayingView: View {
     /// La inclinacion solo vive en vertical, en el panel de la portada y sin
     /// Reduced Motion; el servicio ademas se para sin app activa (mus §81).
     private var tiltAllowed: Bool {
-        app.settings.tiltArtworkEnabled && !isWide && panel == .artwork && !showsMotionArt && !reduceMotion && scenePhase == .active
+        app.settings.tiltArtworkEnabled && !Platform.isMac && !isWide && panel == .artwork && !showsMotionArt && !reduceMotion && scenePhase == .active
     }
 
     private func syncCoverTilt() {

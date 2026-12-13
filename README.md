@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Ivorisnoob/iKoda/releases/latest"><img src="https://img.shields.io/github/v/release/Ivorisnoob/iKoda?style=for-the-badge&label=Download&color=FA5C5C" alt="Latest release"/></a>
+  <a href="https://github.com/oscarvalenzuela24/ikoda-mus/releases/latest"><img src="https://img.shields.io/github/v/release/oscarvalenzuela24/ikoda-mus?style=for-the-badge&label=Download&color=FA5C5C" alt="Latest release"/></a>
   <img src="https://img.shields.io/badge/iOS-26%2B-black?style=for-the-badge&logo=apple" alt="iOS 26 and newer"/>
   <img src="https://img.shields.io/badge/macOS-26%2B-black?style=for-the-badge&logo=apple" alt="macOS 26 and newer"/>
   <img src="https://img.shields.io/badge/Swift-SwiftUI-F05138?style=for-the-badge&logo=swift&logoColor=white" alt="Swift and SwiftUI"/>
@@ -43,7 +43,7 @@ Koda plays music from YouTube Music and videos from YouTube, without ads. Use it
 
 ## Download
 
-Get **`Koda.ipa`** (iPhone) and **`Koda.dmg`** (Mac) from **[the latest release](https://github.com/Ivorisnoob/iKoda/releases/latest)**. Koda needs iOS 26 or macOS 26 or later.
+Get **`Koda.ipa`** (iPhone) and **`Koda.dmg`** (Mac) from **[the latest release](https://github.com/oscarvalenzuela24/ikoda-mus/releases/latest)**. Koda needs iOS 26 or macOS 26 or later.
 
 ## Installing
 
@@ -53,7 +53,7 @@ Koda isn't on the App Store, so you sign it yourself with your Apple ID, using a
 
 | Tool | How |
 |---|---|
-| [AltStore](https://altstore.io) | In AltStore go to **Sources**, tap **+** and add `https://ivorisnoob.github.io/iKoda/source.json`, then install Koda from it; AltStore offers each new version as it's released. (Or go to **My Apps**, tap **+** and pick `Koda.ipa`.) |
+| [AltStore](https://altstore.io) | In AltStore go to **Sources**, tap **+** and add `https://oscarvalenzuela24.github.io/ikoda-mus/source.json`, then install Koda from it; AltStore offers each new version as it's released. (Or go to **My Apps**, tap **+** and pick `Koda.ipa`.) |
 | [SideStore](https://sidestore.io) | Add the same source, without needing a computer after setup. |
 | [Sideloadly](https://sideloadly.io) | Connect the iPhone to your computer, drop `Koda.ipa` in, sign in and start. |
 
@@ -194,7 +194,7 @@ Every push to `main` or `beta` runs the tests and builds an unsigned `Koda.ipa` 
 
 ## Feedback
 
-Found a bug or want something? Open an [issue](https://github.com/Ivorisnoob/iKoda/issues) or say it in the [Telegram community](https://t.me/ivorisnoob_chat).
+Found a bug or want something? Open an [issue](https://github.com/oscarvalenzuela24/ikoda-mus/issues) or say it in the [Telegram community](https://t.me/ivorisnoob_chat).
 
 ## Thanks
 

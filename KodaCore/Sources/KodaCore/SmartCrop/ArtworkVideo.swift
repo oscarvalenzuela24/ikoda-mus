@@ -48,32 +48,6 @@ enum ArtworkComposer {
 
     struct Layers { let cover: CGImage; let ext: CGImage; let extSoft: CGImage?; let fullBleed: Bool; let anchorX: CGFloat; let anchorY: CGFloat; let zoomFactor: CGFloat }
     /// Memo de Layers por hash+modo+size (JPEG/clip/preview ya no recomponen 3 veces).
-    nonisolated(unsafe) private static let layersCache: NSCache<NSString, AnyObject> = {
-        let c = NSCache<NSString, AnyObject>()
-        c.countLimit = 8
-        c.totalCostLimit = 72 * 1024 * 1024
-        return c
-    }()
-    nonisolated(unsafe) private static let layersLock = NSLock()
-    static func memoizedLayers(for image: UIImage, size: CGSize, soft: Bool, fullBleed: Bool, hash: String, decision: ArtworkHybridV12.Decision? = nil) -> Layers? {
-        let key = "\(hash)|\(Int(size.width))x\(Int(size.height))|\(soft ? "s" : "h")|\(fullBleed ? "b" : "a")|\(decision?.useCrop == true ? "C" : (decision == nil ? "-" : "A"))|\(Int(((decision?.offX ?? 0) / 16).rounded()))x\(Int(((decision?.offY ?? 0) / 16).rounded()))"
-        if let hit = layersCache.object(forKey: key as NSString) as? _LayersBox { return hit.v }
-        let wasBg = isBackgrounded
-        guard let L = layers(for: image, size: size, soft: soft, fullBleed: fullBleed, givenDecision: decision) else { return nil }
-        // Sin Vision (background al entrar O al salir): NO memoizar — la
-        // entrada envenenaria la regeneracion en primer plano (recorte .nv
-        // rehecho devolveria el recorte pobre cacheado). Solo layersCache
-        // (NSCache con countLimit): nada de retener capas 720x960 a mano.
-        let degraded = ProcessInfo.processInfo.thermalState != .nominal || ProcessInfo.processInfo.isLowPowerModeEnabled
-        if !wasBg && !isBackgrounded && !degraded && decision?.provisional != true {
-            layersLock.lock()
-            let cost = max(1, L.ext.bytesPerRow * L.ext.height + L.cover.bytesPerRow * L.cover.height)
-            layersCache.setObject(_LayersBox(L), forKey: key as NSString, cost: cost)
-            layersLock.unlock()
-        }
-        return L
-    }
-    private final class _LayersBox: NSObject { let v: Layers; init(_ v: Layers) { self.v = v } }
     private nonisolated(unsafe) static let ci = CIContext()
     nonisolated(unsafe) private static let ciSoft = CIContext(options: [.useSoftwareRenderer: true])
     /// Flag de ciclo de vida para no generar en segundo plano (GPU revocada mataria la app).
@@ -81,36 +55,6 @@ enum ArtworkComposer {
     nonisolated(unsafe) private static var _backgrounded = false
     static var isBackgrounded: Bool { bgLock.lock(); defer { bgLock.unlock() }; return _backgrounded }
     static func setBackgrounded(_ v: Bool) { bgLock.lock(); _backgrounded = v; bgLock.unlock() }
-    nonisolated(unsafe) private static let warmLock = NSLock()
-    nonisolated(unsafe) private static var visionWarmed = false
-    /// Precalienta los modelos de Vision una vez (la primera petición de cada
-    /// tipo paga la carga del modelo): imagen gris 96x96 en cola utility.
-    static func warmUpVision() {
-        warmLock.lock(); if visionWarmed { warmLock.unlock(); return }; visionWarmed = true; warmLock.unlock()
-        DispatchQueue.global(qos: .utility).async {
-            guard let ctx = CGContext(data: nil, width: 96, height: 96, bitsPerComponent: 8, bytesPerRow: 96 * 4, space: srgb, bitmapInfo: bitmapInfo) else { return }
-            ctx.setFillColor(CGColor(gray: 0.5, alpha: 1)); ctx.fill(CGRect(x: 0, y: 0, width: 96, height: 96))
-            guard let img = ctx.makeImage() else { return }
-            let att = VNGenerateAttentionBasedSaliencyImageRequest()
-            att.revision = VNGenerateAttentionBasedSaliencyImageRequestRevision1
-            let obj = VNGenerateObjectnessBasedSaliencyImageRequest()
-            obj.revision = VNGenerateObjectnessBasedSaliencyImageRequestRevision1
-            let face = VNDetectFaceRectanglesRequest()
-            if let rev = VNDetectFaceRectanglesRequest.supportedRevisions.max() { face.revision = rev }
-            let human = VNDetectHumanRectanglesRequest()
-            human.revision = VNDetectHumanRectanglesRequestRevision2
-            let textReq = VNRecognizeTextRequest()
-            textReq.revision = VNRecognizeTextRequestRevision3
-            textReq.recognitionLevel = .fast
-            textReq.usesLanguageCorrection = false
-            let handler = VNImageRequestHandler(cgImage: img, orientation: .up, options: [:])
-            try? handler.perform([att, obj, face, human])
-            try? handler.perform([textReq])
-        }
-    }
-
-
-
     /// Normalizada para decidir (misma que usa layers): expuesta para que
     /// LocalPlayer resuelva el nombre de fichero sin recomponer.
     static func normalizedForDecision(_ image: UIImage) -> CGImage? { normalized(image) }
@@ -705,7 +649,7 @@ public enum ArtworkVideoMaker {
     public static func makeClips(image: UIImage, hash: String, dir: URL, fullBleed: Bool = false, allowBackground: Bool = false, onTallDone: (() -> Void)? = nil) {
         let bgEntry = ArtworkComposer.isBackgrounded
         if bgEntry && !allowBackground { return }
-        if bgEntry, FileManager.default.fileExists(atPath: dir.appendingPathComponent("art-\(hash)_3x4v15b.mp4").path) { return } // _b final: no escribir un _a provisional al lado
+        let skipTallForBackground = bgEntry && FileManager.default.fileExists(atPath: dir.appendingPathComponent("art-\(hash)_3x4v15b.mp4").path) // _b final: no escribir un _a provisional al lado; el cuadrado si se rinde
         // El nombre lo decide la imagen QUE SE GENERA (resuelta), no la preferencia del llamador.
         let dec: ArtworkHybridV12.Decision?
         if let cg0 = ArtworkComposer.normalizedForDecision(image) {
@@ -715,9 +659,15 @@ public enum ArtworkVideoMaker {
         let provisionalDec = dec?.provisional ?? false
         let tallURL = dir.appendingPathComponent("art-\(hash)_3x4v15\(resolved ? "b" : "a").mp4")
         let tallJpegURL = dir.appendingPathComponent("art-\(hash)_tall15\(resolved ? "b" : "a").jpg")
-        let tallOk = render(image: image, size: CGSize(width: 720, height: 960), mode: .tall, fullBleed: resolved,
+        if FileManager.default.fileExists(atPath: dir.appendingPathComponent("art-\(hash)_3x4v15a.nv").path) {
+            // Finalizando una provisional: la geometria pudo cambiar con Vision
+            // completo, asi que el render previo no vale como final.
+            try? FileManager.default.removeItem(at: tallURL)
+            try? FileManager.default.removeItem(at: tallJpegURL)
+        }
+        let tallOk = skipTallForBackground ? true : render(image: image, size: CGSize(width: 720, height: 960), mode: .tall, fullBleed: resolved,
                             allowBackground: allowBackground, out: tallURL, jpegOut: tallJpegURL, decision: dec)
-        if tallOk {
+        if tallOk && !skipTallForBackground {
             let nvMarker = dir.appendingPathComponent("art-\(hash)_3x4v15a.nv")
             if provisionalDec || bgEntry || ArtworkComposer.isBackgrounded {
                 // Provisional: el clip se usa, pero se reevaluara con Vision

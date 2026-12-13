@@ -21,7 +21,7 @@ struct Scrubber: View {
         TimelineView(.animation(minimumInterval: player.mixing == nil ? 0.25 : 1.0 / 30)) { context in
             let ext = app.spotifyExternal?.isActive == true ? app.spotifyExternal : nil
             let extDuration = ext?.durationSec ?? 0
-            let duration = max(extDuration > 0 ? extDuration : player.duration, 1)
+            let duration = max(ext != nil ? extDuration : player.duration, 1)
             let fraction = dragFraction ?? min(1, (ext?.position(at: context.date) ?? player.position(at: context.date)) / duration)
             let mixing = ext == nil ? player.mixing : nil
             // mus: lo reproducido nace del color del album y se funde a blanco
@@ -62,10 +62,12 @@ struct Scrubber: View {
                             }
                             .onEnded { _ in
                                 if let dragFraction, let dragStart, Platform.isMac || abs(dragFraction - dragStart) * width >= 1 {
-                                    if let ext {
-                                        ext.seek(toSeconds: dragFraction * duration)
+                                    let liveExt = app.spotifyExternal?.isActive == true ? app.spotifyExternal : nil
+                                    let liveDuration = max(liveExt.map { $0.durationSec > 0 ? $0.durationSec : player.duration } ?? player.duration, 1)
+                                    if let liveExt {
+                                        liveExt.seek(toSeconds: dragFraction * liveDuration)
                                     } else {
-                                        player.seek(to: dragFraction * duration)
+                                        player.seek(to: dragFraction * liveDuration)
                                     }
                                 }
                                 dragFraction = nil
@@ -106,7 +108,7 @@ struct Scrubber: View {
             }
         }
         .sensoryFeedback(.selection, trigger: dragFraction == nil)
-        .disabled(app.spotifyExternal?.isActive != true && player.phase != .ready)
+        .disabled((app.spotifyExternal?.isActive != true && player.phase != .ready) || (app.spotifyExternal?.isActive == true && (app.spotifyExternal?.durationSec ?? 0) == 0))
     }
 
     private func format(_ seconds: TimeInterval) -> String {
@@ -174,7 +176,9 @@ struct VolumeSlider: View {
         #endif
         .accessibilityElement()
         .accessibilityLabel("Volume")
-        .accessibilityValue(Text(Double(level), format: .percent.precision(.fractionLength(0))))
+        .accessibilityValue(app.spotifyExternal?.isActive == true && app.spotifyExternal?.volumePercent == nil
+                            ? Text("Unknown")
+                            : Text(Double(level), format: .percent.precision(.fractionLength(0))))
         .accessibilityAdjustableAction { direction in
             setLevel(level + (direction == .increment ? 0.0625 : -0.0625))
         }

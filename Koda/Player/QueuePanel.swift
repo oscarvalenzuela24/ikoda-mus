@@ -24,10 +24,18 @@ struct QueuePanel: View {
     }
 
     var body: some View {
-        if let ext = model.spotifyExternal, ext.isActive {
-            externalQueue(ext)
-        } else {
-            localBody
+        Group {
+            if let ext = model.spotifyExternal, ext.isActive {
+                externalQueue(ext)
+            } else {
+                localBody
+            }
+        }
+        .task(id: undo) {
+            guard undo != nil else { return }
+            try? await Task.sleep(for: .seconds(6))
+            guard !Task.isCancelled else { return }
+            undo = nil
         }
     }
 
@@ -64,6 +72,7 @@ struct QueuePanel: View {
                         ExternalQueueRow(track: current)
                             .contentShape(.rect)
                             .onTapGesture { ext.resumeFromUI() }
+                            .accessibilityAction(named: "Play") { ext.resumeFromUI() }
                             .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
                             .listRowBackground(Color.clear)
                             .listRowSeparatorTint(Color.primary.opacity(0.15))
@@ -72,6 +81,7 @@ struct QueuePanel: View {
                         ExternalQueueRow(track: track)
                             .contentShape(.rect)
                             .onTapGesture { Task { await ext.playQueueItem(track) } }
+                            .accessibilityAction(named: "Play") { Task { await ext.playQueueItem(track) } }
                             .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
                             .listRowBackground(Color.clear)
                             .listRowSeparatorTint(Color.primary.opacity(0.15))
@@ -94,9 +104,8 @@ struct QueuePanel: View {
                                          .init(color: .black, location: 0.94), .init(color: .clear, location: 1)],
                                  startPoint: .top, endPoint: .bottom))
         }
-        .task {
+        .task(id: ext.deviceId) {
             ext.setQueueWanted(true)
-            await ext.refreshQueue()
         }
         .onDisappear { ext.setQueueWanted(false) }
     }
@@ -162,12 +171,7 @@ struct QueuePanel: View {
                                          .init(color: .black, location: 0.94), .init(color: .clear, location: 1)],
                                  startPoint: .top, endPoint: .bottom))
         }
-        .task(id: undo) {
-            guard undo != nil else { return }
-            try? await Task.sleep(for: .seconds(6))
-            guard !Task.isCancelled else { return }
-            undo = nil
-        }
+
     }
 
     @ViewBuilder

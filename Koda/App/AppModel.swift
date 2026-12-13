@@ -177,6 +177,16 @@ final class AppModel {
                 _ = await ImagePipeline.shared.image(artwork.url(pixels: 600), pixels: 600)
             }
         })
+        // Descargas completas sin letra guardada (hook perdido al cerrar): recalientar en segundo plano.
+        let downloadedSongs = downloads.songs.filter { downloads.state(of: $0) == .downloaded }
+        let lyricSources = settings.lyricsSources
+        if !downloadedSongs.isEmpty {
+            Task.detached(priority: .utility) {
+                for song in downloadedSongs where await lyricsClient.isCached(song: song, sources: lyricSources) == false {
+                    _ = await lyricsClient.lyrics(for: song, sources: lyricSources)
+                }
+            }
+        }
         player.onSongStarted = { [library, videos, weak spotifyDJController, weak externalController] song in
             // Koda suena: fuera cede la escena al momento (el DJ web para, y
             // la sesion externa se pausa en su dispositivo para no duplicar).

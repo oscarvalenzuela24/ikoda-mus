@@ -7,10 +7,11 @@ import CoreMotion
 /// Inclinacion 3D de la portada en vertical (solo, sin letras), estilo mus §81:
 /// CoreMotion a 20 Hz, baseline al activar (la postura al abrir sigue recta),
 /// zona muerta, tope por eje, suavizado, y parada sin app activa, con Reduce
-/// Motion, en modo bajo consumo o con calor serio. Implementacion propia
-/// inspirada en el comportamiento de referencia (Onda/Seaglass, all rights
-/// reserved: no se copia codigo, solo la sensacion — grados, perspectiva 0.6
-/// y brillo que cruza la caratula).
+/// Motion, en modo bajo consumo o con calor serio — recuperandose sola al
+/// remitir el calor o la bateria. Implementacion propia inspirada en el
+/// comportamiento de referencia (Onda/Seaglass, all rights reserved: no se
+/// copia codigo, solo la sensacion — grados, perspectiva 0.6 y brillo que
+/// cruza la caratula).
 @MainActor
 @Observable
 final class CoverTiltService {
@@ -18,6 +19,8 @@ final class CoverTiltService {
     private(set) var pitch: Double = 0
     private(set) var roll: Double = 0
 
+    /// La vista nos quiere corriendo (puertas fuera del servicio).
+    @ObservationIgnored private var wantRun = false
     @ObservationIgnored private var running = false
     @ObservationIgnored private var baselinePitch: Double?
     @ObservationIgnored private var baselineRoll: Double?
@@ -26,49 +29,79 @@ final class CoverTiltService {
 
     #if os(iOS)
     @ObservationIgnored private let manager = CMMotionManager()
+    nonisolated(unsafe) private var observers: [NSObjectProtocol] = []
+
+    init() {
+        // Al remitir el calor o cambiar el modo de energia, reevaluar solos:
+        // sin esto, una parada por termica dejaba la inclinacion muerta hasta reabrir.
+        let center = NotificationCenter.default
+        observers = [
+            center.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.evaluateRun() }
+            },
+            center.addObserver(forName: Notification.Name.NSProcessInfoPowerStateDidChange, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.evaluateRun() }
+            },
+        ]
+    }
+
+    deinit {
+        for token in observers {
+            NotificationCenter.default.removeObserver(token)
+        }
+    }
     #endif
 
     func start() {
-        #if os(iOS)
-        guard !running, manager.isDeviceMotionAvailable else { return }
-        running = true
-        baselinePitch = nil
-        baselineRoll = nil
-        manager.deviceMotionUpdateInterval = 1.0 / 20.0
-        manager.startDeviceMotionUpdates(to: .main) { [weak self] motion, _ in
-            guard let motion else { return }
-            Task { @MainActor [weak self] in
-                self?.ingest(pitchRadians: motion.attitude.pitch, rollRadians: motion.attitude.roll)
-            }
-        }
-        #endif
+        wantRun = true
+        evaluateRun()
     }
 
     func stop() {
+        wantRun = false
+        evaluateRun()
+    }
+
+    private func evaluateRun() {
         #if os(iOS)
-        guard running else { return }
-        running = false
-        manager.stopDeviceMotionUpdates()
-        #endif
-        baselinePitch = nil
-        baselineRoll = nil
-        smoothPitch = 0
-        smoothRoll = 0
-        if pitch != 0 || roll != 0 {
-            withAnimation(.smooth(duration: 0.45)) {
-                pitch = 0
-                roll = 0
+        let info = ProcessInfo.processInfo
+        let blocked = info.isLowPowerModeEnabled || info.thermalState == .serious || info.thermalState == .critical
+        let shouldRun = wantRun && !blocked && manager.isDeviceMotionAvailable
+        if shouldRun, !running {
+            running = true
+            baselinePitch = nil
+            baselineRoll = nil
+            manager.deviceMotionUpdateInterval = 1.0 / 20.0
+            manager.startDeviceMotionUpdates(to: .main) { [weak self] motion, _ in
+                guard let motion else { return }
+                Task { @MainActor [weak self] in
+                    self?.ingest(pitchRadians: motion.attitude.pitch, rollRadians: motion.attitude.roll)
+                }
+            }
+        } else if !shouldRun, running {
+            running = false
+            manager.stopDeviceMotionUpdates()
+            baselinePitch = nil
+            baselineRoll = nil
+            smoothPitch = 0
+            smoothRoll = 0
+            if pitch != 0 || roll != 0 {
+                withAnimation(.smooth(duration: 0.45)) {
+                    pitch = 0
+                    roll = 0
+                }
             }
         }
+        #endif
     }
 
     #if os(iOS)
     private func ingest(pitchRadians: Double, rollRadians: Double) {
         guard running else { return }
-        // Sin bateria ni con calor serio, la portada queda recta y se para.
+        // Sin bateria o con calor serio: parar aqui; evaluateRun nos relanza solos al remitir.
         let info = ProcessInfo.processInfo
         if info.isLowPowerModeEnabled || info.thermalState == .serious || info.thermalState == .critical {
-            stop()
+            evaluateRun()
             return
         }
         let pitchDeg = pitchRadians * 180 / .pi

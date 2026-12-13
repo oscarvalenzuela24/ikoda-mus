@@ -35,9 +35,5 @@
 	<array>
 		<string>audio</string>
 	</array>
-	<key>CFBundleDisplayName</key>
-	<string>mus</string>
-	<key>CFBundleName</key>
-	<string>mus</string>
 </dict>
 </plist>

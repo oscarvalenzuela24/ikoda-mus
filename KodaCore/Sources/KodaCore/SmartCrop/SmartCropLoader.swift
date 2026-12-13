@@ -78,14 +78,20 @@ public enum SmartCropLoader {
         }
         if await inFlight.claim(hash) == false {
             // Otro llamante (Now Playing / pantalla completa / Lock Screen)
-            // esta generando esta misma portada: se espera a que libere.
+            // esta generando esta misma portada: se espera a que libere y, si
+            // no produjo todo, se reclama una vez mas para generarlo aqui.
             var waited = 0
             while await inFlight.isClaimed(hash), waited < 150 {
                 try? await Task.sleep(for: .milliseconds(200))
                 waited += 1
             }
             let tall = exists(tallB) ? tallB : (exists(tallA) ? tallA : nil)
-            return (exists(squareURL) ? squareURL : nil, tall)
+            if exists(squareURL), tall != nil {
+                return (squareURL, tall)
+            }
+            guard await inFlight.claim(hash) else {
+                return (exists(squareURL) ? squareURL : nil, tall)
+            }
         }
         let result = await Task.detached(priority: .utility) {
             ArtworkVideoMaker.makeClips(image: image, hash: hash, dir: directory, allowBackground: allowBackground)
@@ -115,6 +121,8 @@ public enum SmartCropLoader {
         }
         guard total > maxBytes else { return }
         for entry in entries.sorted(by: { $0.modified < $1.modified }) {
+            // Lo recien generado puede estar sirviendose ahora: no se toca.
+            guard entry.modified < Date().addingTimeInterval(-120) else { continue }
             if total <= maxBytes { break }
             do { try fm.removeItem(at: entry.url); total -= entry.size } catch { continue }
         }

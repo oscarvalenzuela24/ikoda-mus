@@ -49,7 +49,7 @@ final class SpotifyWebDJController {
     private var tokenForceRefresh = false
     private var supplyChain: Task<Void, Never>?
     private var authRetries = 0
-    private var activateContinuation: CheckedContinuation<Void, Never>?
+    private var activateWaiters: [CheckedContinuation<Void, Never>] = []
     private var pollTask: Task<Void, Never>?
     private var playbackFailures = 0
 
@@ -112,6 +112,9 @@ final class SpotifyWebDJController {
         defer { isStarting = false }
         let generation = startGeneration
         lastError = nil
+        authRetries = 0
+        tokenForceRefresh = false
+        let wasPlayingLocal = player.wantsToPlay
         externalSession?.stop(pauseDevice: true)
         _ = webViewOrCreate()
         do {
@@ -137,7 +140,12 @@ final class SpotifyWebDJController {
                     throw error
                 }
             }
-            guard startGeneration == generation else { return }
+            guard startGeneration == generation else {
+                // Parado a mitad de camino (otra sesion mando): lo ya arrancado se pausa.
+                let startedDeviceId = deviceId
+                Task { try? await api.pause(deviceId: startedDeviceId) }
+                return
+            }
             isActive = true
             playbackFailures = 0
             startPolling()
@@ -147,6 +155,7 @@ final class SpotifyWebDJController {
                 player.externalCommandHandler = nil
                 player.externalSessionOwnsNowPlaying = false
                 lastError = error.localizedDescription
+                if wasPlayingLocal, player.current != nil { player.resume() }
             }
         }
     }
@@ -156,14 +165,14 @@ final class SpotifyWebDJController {
         startGeneration += 1
         guard isActive || isStarting else { return }
         isActive = false
+        supplyChain?.cancel()
+        supplyChain = nil
+        tokenForceRefresh = false
         if let pending = readyContinuation {
             readyContinuation = nil
             pending.resume(throwing: SpotifyError.cancelled)
         }
-        if let pending = activateContinuation {
-            activateContinuation = nil
-            pending.resume()
-        }
+        resumeAllActivations()
         pollTask?.cancel()
         pollTask = nil
         Task { _ = await evaluate("window.__musShouldSound = false; window.__musDJ && window.__musDJ.pause()") }
@@ -209,16 +218,21 @@ final class SpotifyWebDJController {
     /// asiente: disparar el PUT sin esperar es el fallo silencioso conocido.
     private func activate() async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            activateContinuation = continuation
+            let first = activateWaiters.isEmpty
+            activateWaiters.append(continuation)
+            guard first else { return }
             Task { _ = await evaluate("window.__musDJ && window.__musDJ.activate()") }
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(2.5))
-                if let pending = activateContinuation {
-                    activateContinuation = nil
-                    pending.resume()
-                }
+                resumeAllActivations()
             }
         }
+    }
+
+    private func resumeAllActivations() {
+        let waiters = activateWaiters
+        activateWaiters = []
+        waiters.forEach { $0.resume() }
     }
 
     // MARK: Transporte (REST al dispositivo SDK, como en mus dentro del DJ)
@@ -257,9 +271,11 @@ final class SpotifyWebDJController {
     }
 
     private func resumeDJ() {
+        let generation = startGeneration
         Task { @MainActor in
             _ = await evaluate("window.__musShouldSound = true")
             await activate()
+            guard startGeneration == generation, isActive else { return }
             _ = await evaluate("window.__musDJ && window.__musDJ.resume()")
             try? await api.play(deviceId: sdkDeviceId)
         }
@@ -304,10 +320,7 @@ final class SpotifyWebDJController {
         case "token":
             supplyToken(id: data["id"] as? Int ?? 0)
         case "activated":
-            if let pending = activateContinuation {
-                activateContinuation = nil
-                pending.resume()
-            }
+            resumeAllActivations()
         case "not_ready":
             if let dead = data["device_id"] as? String, dead == sdkDeviceId {
                 sdkDeviceId = nil
@@ -327,15 +340,19 @@ final class SpotifyWebDJController {
     private func supplyToken(id: Int) {
         let force = tokenForceRefresh
         tokenForceRefresh = false
+        let generation = startGeneration
         let previous = supplyChain
         supplyChain = Task { @MainActor in
             if let previous { _ = await previous.value }
+            guard startGeneration == generation else { return }
             do {
                 let token = try await auth.accessToken(forceRefresh: force)
+                guard startGeneration == generation else { return }
                 guard let encoded = try? JSONEncoder().encode(token),
                       let literal = String(data: encoded, encoding: .utf8) else { return }
                 _ = await evaluate("window.__musTokenCbFor && window.__musTokenCbFor(\(id), \(literal))")
             } catch {
+                guard startGeneration == generation else { return }
                 lastError = error.localizedDescription
                 stop()
             }
@@ -366,7 +383,7 @@ final class SpotifyWebDJController {
                 try? await Task.sleep(for: .milliseconds(500))
                 _ = await evaluate("location.reload()")
             }
-        case "playback":
+        case "playback", "autoplay":
             playbackLadder()
         default:
             break
@@ -383,8 +400,10 @@ final class SpotifyWebDJController {
     private func playbackLadder() {
         playbackFailures += 1
         if playbackFailures <= 1 {
+            let generation = startGeneration
             Task { @MainActor in
                 await activate()
+                guard startGeneration == generation, isActive else { return }
                 _ = await evaluate("window.__musDJ && window.__musDJ.resume()")
             }
         } else if playbackFailures == 2 {

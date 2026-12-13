@@ -45,7 +45,13 @@ public final class SpotifyAPIClient {
             }
             if (code == 429 || code >= 500), method == "GET", !retriedTransient {
                 retriedTransient = true
-                try? await Task.sleep(for: .seconds(1))
+                var delay: TimeInterval = 1
+                if let header = (resp as? HTTPURLResponse)?.value(forHTTPHeaderField: "Retry-After"),
+                   let secs = TimeInterval(header) {
+                    delay = min(max(secs, 0), 10)
+                }
+                try? await Task.sleep(for: .seconds(delay))
+                if Task.isCancelled { throw CancellationError() }
                 continue
             }
             return (code, data)
@@ -55,7 +61,8 @@ public final class SpotifyAPIClient {
     private func httpError(_ code: Int, _ data: Data, method: String, path: String) -> SpotifyError {
         let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
         let msg = ((obj["error"] as? [String: Any])?["message"] as? String) ?? "HTTP \(code)"
-        return .http(code, "\(method) \(path): \(msg)")
+        let tag = path.split(separator: "?").first.map(String.init) ?? path
+        return .http(code, "\(method) \(tag): \(msg)")
     }
 
     private func request(_ path: String, method: String = "GET", body: [String: Any]? = nil) async throws -> [String: Any] {

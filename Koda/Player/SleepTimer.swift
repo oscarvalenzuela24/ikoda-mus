@@ -83,6 +83,7 @@ final class SleepTimer {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
                 guard let self, self.mode == .endOfSong else { return }
+                if self.external?.isActive == true { self.stopAtEndOfSong(); return }
                 if !self.player.stopsAtEndOfSong {
                     self.mode = .off
                     return

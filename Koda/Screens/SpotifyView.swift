@@ -48,6 +48,7 @@ struct SpotifyView: View {
                 Task {
                     do {
                         try await auth.connect()
+                        app.spotifyCatalogue.invalidate()
                         await load()
                     } catch {
                         message = error.localizedDescription
@@ -79,6 +80,7 @@ struct SpotifyView: View {
                 app.spotifyDJ?.stop()
                 app.spotifyExternal?.stop()
                 auth.disconnect()
+                app.spotifyCatalogue.invalidate()
                 devices = []
             } label: {
                 Label("Desconectar", systemImage: "xmark.circle")
@@ -428,12 +430,14 @@ struct SpotifyPlaylistDetailView: View {
         defer { isWorking = false }
         message = "Descargando el grupo…"
         var allSongs: [Song] = []
+        var queuedFresh = 0
         var index = 0
         let step = 25
         while index < tracks.count {
             let slice = Array(tracks[index..<min(index + step, tracks.count)])
             let songs = await app.spotifyPlayback.resolveQueue(slice)
             if !songs.isEmpty {
+                queuedFresh += songs.filter { app.downloads.state(of: $0) == .none }.count
                 app.downloads.download(songs)
                 app.downloads.updateStored(songs)
                 allSongs.append(contentsOf: songs)
@@ -456,7 +460,7 @@ struct SpotifyPlaylistDetailView: View {
                 }
             }
         }
-        message = "\(allSongs.count) canciones en cola de descarga."
+        message = queuedFresh > 0 ? "\(queuedFresh) canciones en cola de descarga." : "Esas canciones ya estaban descargadas."
     }
 }
 
@@ -616,7 +620,14 @@ struct SpotifyLikedShelf: View {
     var body: some View {
         let liked = app.spotifyCatalogue.liked
         Group {
-            if !liked.isEmpty {
+            if liked.isEmpty && !app.spotifyCatalogue.isLoaded {
+                ShelfView(title: "Me gusta de Spotify") {
+                    ForEach(0..<4, id: \.self) { _ in
+                        CoverCard(artwork: nil, title: "Cancion", subtitle: "", width: 140)
+                    }
+                }
+                .loadingPlaceholder()
+            } else if !liked.isEmpty {
                 ShelfView(title: "Me gusta de Spotify", strapline: "\(liked.count) canciones") {
                     ForEach(Array(liked.enumerated()), id: \.offset) { index, track in
                         Button {
@@ -641,7 +652,14 @@ struct SpotifyRecentShelf: View {
     var body: some View {
         let recent = app.spotifyCatalogue.recent
         Group {
-            if !recent.isEmpty {
+            if recent.isEmpty && !app.spotifyCatalogue.isLoaded {
+                ShelfView(title: "Escuchado en Spotify") {
+                    ForEach(0..<4, id: \.self) { _ in
+                        CoverCard(artwork: nil, title: "Cancion", subtitle: "", width: 140)
+                    }
+                }
+                .loadingPlaceholder()
+            } else if !recent.isEmpty {
                 ShelfView(title: "Escuchado en Spotify") {
                     ForEach(Array(recent.enumerated()), id: \.offset) { index, track in
                         Button {

@@ -120,8 +120,8 @@ final class AppSettings {
     /// The cover's colours drift behind Now Playing; off, they hold still.
     var animatesPlayerBackground: Bool { didSet { defaults.set(animatesPlayerBackground, forKey: Keys.animatedBackground) } }
     var animatedArt: AnimatedArt { didSet { defaults.set(animatedArt.rawValue, forKey: Keys.animatedArt) } }
-    /// Smart Crop (de mus): when Apple Music has no animated loop for the album, Koda builds
-    /// the 1x1/3x4 clip from the still cover itself, so every cover animates. On by default.
+    /// Smart Crop (de mus): el clip extendido del Lock Screen se genera desde la
+    /// portada estatica. On by default; en la app la portada va tal cual.
     var smartArtworkEnabled: Bool { didSet { defaults.set(smartArtworkEnabled, forKey: Keys.smartArtwork) } }
     /// La portada de Now Playing en vertical reacciona a la inclinacion del
     /// iPhone (mus §81). ON por defecto; iOS solo, respeta Reduce Motion.
@@ -225,12 +225,14 @@ final class AppSettings {
         let d = UserDefaults.standard
         theme = d.string(forKey: Keys.theme).flatMap(Theme.init(rawValue:)) ?? .system
         animatesPlayerBackground = d.object(forKey: Keys.animatedBackground) as? Bool ?? true
-        // Wi-Fi only to begin with: a new album's loop is a few megabytes, about a song's worth.
+        // Loop de Apple apagado por defecto en este fork: Smart Crop manda en el Lock Screen.
         animatedArt = d.string(forKey: Keys.animatedArt).flatMap(AnimatedArt.init(rawValue:)) ?? .off
         // Este fork desactiva los loops de Apple por defecto (Smart Crop es el
         // motor de portadas): migracion unica para instalaciones existentes.
         if d.object(forKey: Keys.animatedArtOffMigrated) == nil {
             animatedArt = .off
+            // didSet no corre en init: se persiste aqui para que no revierta.
+            d.set(AnimatedArt.off.rawValue, forKey: Keys.animatedArt)
             d.set(true, forKey: Keys.animatedArtOffMigrated)
         }
         smartArtworkEnabled = d.object(forKey: Keys.smartArtwork) as? Bool ?? true

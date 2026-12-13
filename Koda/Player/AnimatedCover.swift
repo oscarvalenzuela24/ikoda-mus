@@ -56,7 +56,7 @@ struct AnimatedCover: View {
             await find()
         }
         .onChange(of: scenePhase) { _, phase in
-            // Al volver a primer plano, lo provisional se reevalua con Vision completo.
+            // Al volver a primer plano se reintenta el loop (pudo fallar la red en segundo plano).
             if phase == .active { foregroundRefresh += 1 }
         }
         .onChange(of: loop != nil && isReady, initial: true) { _, showing in onShow?(showing) }
@@ -276,7 +276,7 @@ enum LockScreenAnimatedArt {
             out = SmartCropFallback.lockArtwork(for: song)
         }
         #endif
-        if setting != .off,
+        if setting != .off, out[MPNowPlayingInfoProperty1x1AnimatedArtwork] == nil || out[MPNowPlayingInfoProperty3x4AnimatedArtwork] == nil,
            let covers = await app.motionArtwork.covers(for: song, allowsCellular: setting.allowsCellular) {
             if out[MPNowPlayingInfoProperty1x1AnimatedArtwork] == nil {
                 out[MPNowPlayingInfoProperty1x1AnimatedArtwork] = make(covers, shape: .square, motion: app.motionArtwork, allowsCellular: setting.allowsCellular)

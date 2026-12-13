@@ -23,6 +23,7 @@ public final class SpotifyCatalogue {
 
     private let api: SpotifyAPIClient
     @ObservationIgnored private var inFlight: Task<Void, Never>?
+    @ObservationIgnored private var loadGeneration = 0
     @ObservationIgnored private var loadedAt: Date?
 
     /// Lo fresco que se considera un catalogo ya cargado (5 min).
@@ -30,6 +31,19 @@ public final class SpotifyCatalogue {
 
     public init(api: SpotifyAPIClient) {
         self.api = api
+    }
+
+    /// Cuenta cambiada (desconectar/conectar): fuera lo anterior y el TTL.
+    public func invalidate() {
+        loadGeneration += 1
+        inFlight?.cancel()
+        inFlight = nil
+        playlists = []
+        liked = []
+        recent = []
+        isLoaded = false
+        loadedAt = nil
+        lastError = nil
     }
 
     /// Carga playlists, Me gusta y lo reciente (cada uno por su cuenta).
@@ -45,32 +59,43 @@ public final class SpotifyCatalogue {
         if let inFlight {
             await inFlight.value
             if !force { return }
+            // Dos forzados seguidos comparten la pasada que acaba de terminar.
+            if let loadedAt, Date().timeIntervalSince(loadedAt) < 3 { return }
         }
+        loadGeneration += 1
+        let generation = loadGeneration
         let task = Task {
             // En paralelo: mismo resultado, un tercio del tiempo de radio.
             async let playlistsResult = self.api.myPlaylists()
             async let likedResult = self.api.likedTracks()
             async let recentResult = self.api.recentlyPlayed()
             var firstError: String?
+            var newPlaylists: [SpotifyPlaylist]?
+            var newLiked: [SpotifyTrack]?
+            var newRecent: [SpotifyTrack]?
             do {
-                self.playlists = try await playlistsResult
+                newPlaylists = try await playlistsResult
             } catch {
                 if firstError == nil { firstError = "Tus playlists: " + error.localizedDescription }
             }
             do {
-                self.liked = try await likedResult
+                newLiked = try await likedResult
             } catch {
                 if firstError == nil { firstError = "Me gusta: " + error.localizedDescription }
             }
             do {
-                self.recent = try await recentResult
+                newRecent = try await recentResult
             } catch {
                 if firstError == nil { firstError = "Escuchado reciente: " + error.localizedDescription }
             }
-            self.lastError = firstError
-            self.isLoaded = true
-            self.loadedAt = Date()
-            self.inFlight = nil
+            guard loadGeneration == generation else { return }
+            if let newPlaylists { playlists = newPlaylists }
+            if let newLiked { liked = newLiked }
+            if let newRecent { recent = newRecent }
+            lastError = firstError
+            isLoaded = true
+            loadedAt = Date()
+            if loadGeneration == generation { inFlight = nil }
         }
         inFlight = task
         await task.value

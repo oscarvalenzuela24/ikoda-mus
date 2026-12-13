@@ -45,8 +45,8 @@ enum SmartCropFallback {
     static func clipFile(for song: Song, shape: MotionArtwork.Shape, allowBackground: Bool = false) async -> URL? {
         guard let made = await clips(for: song, allowBackground: allowBackground) else { return nil }
         switch shape {
-        case .tall: return made.tall ?? made.square
-        default: return made.square ?? made.tall
+        case .tall: return made.tall
+        default: return made.square
         }
     }
 
@@ -65,18 +65,25 @@ enum SmartCropFallback {
         ]
     }
 
-    private static func previewImage(for song: Song, shape: MotionArtwork.Shape, hash: String) async -> UIImage? {
+    nonisolated private static func previewImage(for song: Song, shape: MotionArtwork.Shape, hash: String) async -> UIImage? {
+        let dir = URL.cachesDirectory.appending(path: "SmartCrop")
         if shape == .tall {
             let fm = FileManager.default
             for suffix in ["b", "a"] {
-                let jpeg = directory.appendingPathComponent("art-\(hash)_tall15\(suffix).jpg")
+                let jpeg = dir.appendingPathComponent("art-\(hash)_tall15\(suffix).jpg")
                 if let data = try? Data(contentsOf: jpeg), let image = UIImage(data: data) {
                     return image
                 }
             }
         }
         guard let url = song.artwork?.url(pixels: 720) else { return nil }
-        return await ImagePipeline.shared.image(url, pixels: 720)
+        let image = await ImagePipeline.shared.image(url, pixels: 720)
+        guard shape == .tall, let image, let cg = image.cgImage else { return image }
+        // Sin JPEG tall todavia: recorte central 3:4 en vez de la cuadrada entera (que el sistema cortaria mal).
+        let cropWidth = min(cg.width, Int(Double(cg.height) * 3.0 / 4.0))
+        guard cropWidth > 0, cropWidth < cg.width,
+              let cropped = cg.cropping(to: CGRect(x: (cg.width - cropWidth) / 2, y: 0, width: cropWidth, height: cg.height)) else { return image }
+        return UIImage(cgImage: cropped)
     }
 
     nonisolated private static func makeLazy(id: String, song: Song, shape: MotionArtwork.Shape, hash: String) -> MPMediaItemAnimatedArtwork {

@@ -97,9 +97,10 @@ public final class SpotifyAuth {
     /// Conectado pero sin Client ID que valga (reinstalacion o registro viejo):
     /// la UI muestra el campo para pegarlo sin desconectar.
     public var needsClientId: Bool {
+        // Visible hasta que un refresco exitoso ligue el ID al registro:
+        // si dependiera del campo, teclear un caracter lo haria desaparecer.
         isConnected
             && (tokens?.clientId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-            && clientId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// True mientras hay un login en curso: la UI deshabilita el boton y
@@ -112,6 +113,8 @@ public final class SpotifyAuth {
 
     /// Un solo refresco en vuelo para todos los que pidan token a la vez.
     @ObservationIgnored private var refreshInFlight: Task<String, Error>?
+    /// Generacion duena del refresco en vuelo: solo ella lo limpia.
+    @ObservationIgnored private var refreshGeneration = -1
     /// Generacion de la sesion: desconectar (o conectar de nuevo) invalida lo
     /// que este en vuelo, para que nada resucite la cuenta tras desconectar.
     @ObservationIgnored private var authGeneration = 0
@@ -238,40 +241,51 @@ public final class SpotifyAuth {
             return try await inFlight.value
         }
         let generation = authGeneration
+        refreshGeneration = generation
         let refreshTokenValue = current.refresh
         // Manda el Client ID ligado al registro; el del campo es respaldo (registros viejos).
         let boundId = (current.clientId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let clientId = boundId.isEmpty ? self.clientId.trimmingCharacters(in: .whitespacesAndNewlines) : boundId
+        let usedBoundId = !boundId.isEmpty
         guard !clientId.isEmpty else { throw SpotifyError.missingClientId }
         let task = Task<String, Error> {
-            let resp = try await self.tokenRequest([
-                "grant_type": "refresh_token",
-                "refresh_token": refreshTokenValue,
-                "client_id": clientId,
-            ])
-            guard self.authGeneration == generation else { throw SpotifyError.notConnected }
-            var updated = self.tokens ?? current
-            updated.access = resp.access_token
-            updated.expiresAt = Date().addingTimeInterval(resp.expires_in ?? 3600)
-            if let rotated = resp.refresh_token, !rotated.isEmpty { updated.refresh = rotated }
-            if updated.clientId?.isEmpty ?? true { updated.clientId = clientId }
-            self.tokens = updated
-            self.saveTokens(updated)
-            return updated.access
+            do {
+                let resp = try await self.tokenRequest([
+                    "grant_type": "refresh_token",
+                    "refresh_token": refreshTokenValue,
+                    "client_id": clientId,
+                ])
+                var updated = self.tokens ?? current
+                let samePair = self.tokens != nil && updated.refresh == refreshTokenValue
+                // Si cambio la sesion pero el par sigue siendo el refrescado, el par
+                // rotado igual se guarda: si no, el refresh ya consumido mata la sesion.
+                guard self.authGeneration == generation || samePair else { throw SpotifyError.notConnected }
+                updated.access = resp.access_token
+                updated.expiresAt = Date().addingTimeInterval(resp.expires_in ?? 3600)
+                if let rotated = resp.refresh_token, !rotated.isEmpty { updated.refresh = rotated }
+                if updated.clientId?.isEmpty ?? true { updated.clientId = clientId }
+                self.tokens = updated
+                self.saveTokens(updated)
+                guard self.authGeneration == generation else { throw SpotifyError.notConnected }
+                return updated.access
+            } catch let error as SpotifyError {
+                // Solo la generacion vigente desconecta, y solo con el ID ligado
+                // al registro: un ID tecleado mal se corrige sin perder la sesion.
+                if case .http(_, let detail) = error,
+                   (detail.contains("invalid_grant") || (usedBoundId && detail.contains("invalid_client"))),
+                   self.authGeneration == generation {
+                    self.disconnect()
+                }
+                throw error
+            }
         }
         refreshInFlight = task
         do {
             let value = try await task.value
-            refreshInFlight = nil
+            if refreshGeneration == generation { refreshInFlight = nil }
             return value
         } catch {
-            refreshInFlight = nil
-            // Refresh muerto o pareja invalida (invalid_grant/invalid_client):
-            // la cuenta ya no vale tal cual, a desconectar para reconectar limpio.
-            if case .http(_, let detail)? = error as? SpotifyError,
-               detail.contains("invalid_grant") || detail.contains("invalid_client") {
-                disconnect()
-            }
+            if refreshGeneration == generation { refreshInFlight = nil }
             throw error
         }
     }
@@ -334,11 +348,10 @@ public final class SpotifyAuth {
                 return
             }
         }
-        // Bloqueado, no ausente: el item guardado sigue valiendo y el proximo
-        // refresco lo reintentara. Solo un build sin Keychain usa el archivo
-        // (mismo criterio que AccountKeychain de Koda).
-        guard status == errSecItemNotFound || status == errSecMissingEntitlement else { return }
         #endif
+        // Keychain no disponible ahora (bloqueado, etc.): el archivo guarda el
+        // par nuevo y al cargar manda el de expiry posterior, asi el par
+        // rotado no se pierde entre reinicios.
         writeFallback(data)
     }
 
@@ -354,6 +367,7 @@ public final class SpotifyAuth {
     }
 
     private static func loadTokens(service: String, fallback: URL) -> SpotifyTokens? {
+        var best: SpotifyTokens?
         #if canImport(Security)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -365,12 +379,16 @@ public final class SpotifyAuth {
         var result: AnyObject?
         if SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
            let data = result as? Data,
-           let t = try? JSONDecoder().decode(SpotifyTokens.self, from: data) {
-            return t
+           let stored = try? JSONDecoder().decode(SpotifyTokens.self, from: data) {
+            best = stored
         }
         #endif
-        guard let data = try? Data(contentsOf: fallback) else { return nil }
-        return try? JSONDecoder().decode(SpotifyTokens.self, from: data)
+        if let data = try? Data(contentsOf: fallback),
+           let stored = try? JSONDecoder().decode(SpotifyTokens.self, from: data),
+           best == nil || stored.expiresAt > best!.expiresAt {
+            best = stored
+        }
+        return best
     }
 
     private static func deleteTokens(service: String, fallback: URL) {

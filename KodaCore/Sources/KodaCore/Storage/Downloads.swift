@@ -162,10 +162,11 @@ public final class Downloads {
     /// Refresh the stored record (album, artwork) of songs already downloaded,
     /// e.g. enriched after the fact from Spotify. Bytes are not touched.
     public func updateStored(_ songs: [Song]) {
-        let downloaded = songs.filter { state(of: $0) == .downloaded }
-        guard !downloaded.isEmpty else { return }
-        store.markDownloaded(downloaded)
-        for song in downloaded {
+        // Tambien en curso: la ficha enriquecida es la que el fetch guarda.
+        let tracked = songs.filter { state(of: $0) != .none }
+        guard !tracked.isEmpty else { return }
+        store.markDownloaded(tracked)
+        for song in tracked {
             if let index = self.songs.firstIndex(where: { $0.id == song.id }) {
                 self.songs[index] = song
             }
@@ -216,7 +217,7 @@ public final class Downloads {
             if store.entry(id)?.isComplete == true { break }
             do {
                 let stream = try await music.stream(for: id, quality: quality)
-                store.prepare(stream, song: song)
+                store.prepare(stream, song: songs.first { $0.id == id } ?? song)
                 // Without its length the file can't be laid out; a later answer may have it.
                 guard stream.contentLength != nil else { throw MusicError.network }
                 states[id] = .downloading(progress(id))
@@ -249,7 +250,8 @@ public final class Downloads {
         batchFinished += 1
         bytes = store.downloadBytes
         if let onDownloaded {
-            Task { await onDownloaded(song) }
+            let finishedSong = songs.first { $0.id == id } ?? song
+            Task { await onDownloaded(finishedSong) }
         }
     }
 
