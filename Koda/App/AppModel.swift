@@ -130,9 +130,11 @@ final class AppModel {
             try await music.songDetails(id)?.album
         }
         player = Player(music: music, storageDirectory: directory)
-        spotifyAuth = SpotifyAuth(directory: directory)
-        spotifyAPI = SpotifyAPIClient(auth: spotifyAuth)
-        spotifyPlayback = SpotifyPlayback(api: spotifyAPI, music: music)
+        let spotifyAuth = SpotifyAuth(directory: directory)
+        self.spotifyAuth = spotifyAuth
+        let spotifyAPI = SpotifyAPIClient(auth: spotifyAuth)
+        self.spotifyAPI = spotifyAPI
+        self.spotifyPlayback = SpotifyPlayback(api: spotifyAPI, music: music)
         if spotifyAuth.isConnected {
             Task { await spotifyAuth.refreshProfile() }
         }
