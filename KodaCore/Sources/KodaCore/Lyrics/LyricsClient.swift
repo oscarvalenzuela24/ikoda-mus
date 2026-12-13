@@ -288,6 +288,21 @@ private actor LyricsCache {
             save()
         }
     }
+    /// Tiempos finitos en toda la letra (un inf de un proveedor no debe entrar).
+    private static func allFinite(_ lyrics: Lyrics) -> Bool {
+        switch lyrics {
+        case .plain:
+            return true
+        case .synced(let lines):
+            return lines.allSatisfy { line in
+                line.time.isFinite
+                    && (line.end?.isFinite ?? true)
+                    && line.words.allSatisfy { $0.start.isFinite && $0.end.isFinite }
+                    && line.background.allSatisfy { $0.start.isFinite && $0.end.isFinite }
+            }
+        }
+    }
+
 }
 
 /// A service lyrics can come from.
@@ -311,20 +326,5 @@ public enum LyricsSource: String, CaseIterable, Codable, Sendable, Identifiable 
         case .betterLyrics: "Word-by-word, from several catalogues"
         case .lrclib: "Line-by-line and plain lyrics, community-made"
         }
-    /// Tiempos finitos en toda la letra (un inf de un proveedor no debe entrar).
-    private static func allFinite(_ lyrics: Lyrics) -> Bool {
-        switch lyrics {
-        case .plain:
-            return true
-        case .synced(let lines):
-            return lines.allSatisfy { line in
-                line.time.isFinite
-                    && (line.end?.isFinite ?? true)
-                    && line.words.allSatisfy { $0.start.isFinite && $0.end.isFinite }
-                    && line.background.allSatisfy { $0.start.isFinite && $0.end.isFinite }
-            }
-        }
-    }
-
     }
 }
