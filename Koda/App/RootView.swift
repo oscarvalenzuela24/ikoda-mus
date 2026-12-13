@@ -98,16 +98,28 @@ struct RootView: View {
               : .accentColor)
         // iOS 27 made the automatic edge effect hard: an opaque band under the bars. A soft one
         // blurs content progressively instead. It applies to every scroll view below here.
+        // La webview del DJ vive aqui, invisible pero siempre en jerarquia:
+        // fuera del arbol iOS la suspende y el audio se corta.
+        .background {
+            if let dj = model.spotifyDJ, dj.hasWebView {
+                SpotifyDJWebHost(controller: dj)
+                    .frame(width: 1, height: 1)
+                    .opacity(0.01)
+                    .allowsHitTesting(false)
+            }
+        }
         .scrollEdgeEffectStyle(.soft, for: .all)
         // One bar under the tabs: a video left playing away from its page (in video mode, or
         // still playing in music mode, so it can always be stopped), else the songs' player,
         // which belongs to music mode.
         .modifier(MiniPlayerAccessory(isEnabled: !model.isSelectingSongs
-                                      && (showsVideoBar || (player.current != nil && model.settings.mode == .music))) {
+                                      && (showsVideoBar || (player.current != nil && model.settings.mode == .music) || model.spotifyDJ?.isActive == true))) {
             if showsVideoBar {
                 VideoMiniPlayer(playback: model.videos) {
                     if let video = model.videos.current { model.open(.video(video)) }
                 }
+            } else if let dj = model.spotifyDJ, dj.isActive {
+                SpotifyDJMiniBar(controller: dj)
             } else {
                 MiniPlayer { showsNowPlaying = true }
                     .matchedTransitionSource(id: "player", in: playerTransition)

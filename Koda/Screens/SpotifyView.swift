@@ -87,6 +87,11 @@ struct SpotifyView: View {
 
         Section {
             Button {
+                Task { await playWebDJ() }
+            } label: {
+                Label(app.spotifyDJ?.isActive == true ? "Detener DJ de aqui" : "DJ con voz aqui", systemImage: "mic.circle.fill")
+            }
+            Button {
                 Task { await playDJHere() }
             } label: {
                 Label("DJ aqui (sin voz)", systemImage: "mic.circle.fill")
@@ -206,6 +211,21 @@ struct SpotifyView: View {
         } else {
             message = "Sin version en YouTube para «\(track.title)»."
         }
+    }
+
+    private func playWebDJ() async {
+        guard let dj = app.spotifyDJ else {
+            message = "El DJ con voz aqui es solo en iPhone."
+            return
+        }
+        if dj.isActive {
+            dj.stop()
+            message = "DJ detenido."
+            return
+        }
+        message = "Arrancando el DJ con voz…"
+        await dj.start()
+        message = dj.lastError
     }
 
     private func playDJHere() async {
@@ -436,12 +456,13 @@ struct SpotifyDJCard: View {
     @State private var devices: [SpotifyDevice] = []
     @State private var note: String?
 
-    /// El iPhone con la app de Spotify abierta: ahi el DJ suena CON voz,
-    /// porque la sesion la lleva el propio Spotify (en Koda solo hay canciones).
+    /// El iPhone con la app de Spotify abierta (alternativa con voz externa).
     private var voiceTarget: SpotifyDevice? {
         devices.first { $0.type == "Smartphone" }
             ?? devices.first { $0.name.localizedCaseInsensitiveContains("iphone") }
     }
+
+    private var dj: SpotifyWebDJController? { app.spotifyDJ }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -453,48 +474,67 @@ struct SpotifyDJCard: View {
                         .font(.largeTitle)
                         .foregroundStyle(.orange)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("DJ de Spotify").font(.headline)
-                        Text(voiceTarget != nil ? "Con voz en tu Spotify" : "Tu sesion con DJ, aqui en Koda (sin voz)")
+                        Text(dj?.isActive == true ? "DJ sonando aqui" : "DJ de Spotify").font(.headline)
+                        Text(dj?.isActive == true
+                             ? "\(dj?.stateTitle ?? "") — \(dj?.stateArtist ?? "")"
+                             : "Con voz, aqui en Koda")
                             .font(.subheadline).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Image(systemName: "play.circle.fill").font(.title2).foregroundStyle(.tint)
+                    Image(systemName: dj?.isActive == true ? "stop.circle.fill" : "play.circle.fill")
+                        .font(.title2).foregroundStyle(.tint)
                 }
                 .padding(14)
                 .background(Color.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
             .buttonStyle(.plain)
-            if voiceTarget != nil {
-                Button("Sin voz, aqui en Koda") {
+            HStack(spacing: 14) {
+                if let target = voiceTarget {
+                    Button("En tu Spotify (\(target.name))") {
+                        Task { await playOnDevice(target) }
+                    }
+                    .font(.footnote)
+                }
+                Button("Solo canciones (sin voz)") {
                     Task { await playLocal() }
                 }
                 .font(.footnote)
-                .padding(.horizontal, 4)
-            } else {
-                Text("Abre Spotify en este iPhone para escuchar la voz del DJ.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 4)
+                Spacer()
             }
+            .padding(.horizontal, 4)
             if let note {
                 Text(note).font(.footnote).foregroundStyle(.secondary)
                     .padding(.horizontal, 4)
             }
         }
         .padding(.horizontal, 20)
-        .task { devices = (try? await app.spotifyAPI.devices()) ?? [] }
+        .task {
+            devices = (try? await app.spotifyAPI.devices()) ?? []
+            dj?.preload()
+        }
     }
 
     private func playMain() async {
-        if let target = voiceTarget {
-            do {
-                try await app.spotifyPlayback.playDJ(onDevice: target.id, player: player)
-                note = "DJ con voz en \(target.name) (app Spotify)."
-            } catch {
-                note = error.localizedDescription
-            }
-        } else {
+        guard let dj else {
             await playLocal()
+            return
+        }
+        if dj.isActive {
+            dj.stop()
+            note = nil
+            return
+        }
+        note = "Arrancando el DJ con voz…"
+        await dj.start()
+        note = dj.lastError
+    }
+
+    private func playOnDevice(_ target: SpotifyDevice) async {
+        do {
+            try await app.spotifyPlayback.playDJ(onDevice: target.id, player: player)
+            note = "DJ con voz en \(target.name) (app Spotify)."
+        } catch {
+            note = error.localizedDescription
         }
     }
 
@@ -628,9 +668,22 @@ struct SpotifyDevicesSheet: View {
                     } label: {
                         deviceRow(icon: "iphone", title: "Este iPhone (Koda)",
                                   subtitle: player.current.map { "\($0.title) — \($0.artistLine)" } ?? "Nada sonando en Koda",
-                                  badge: player.current != nil ? "SONANDO" : nil)
+                                  badge: player.current != nil && app.spotifyDJ?.isActive != true ? "SONANDO" : nil)
                     }
                     .buttonStyle(.plain)
+                    if let dj = app.spotifyDJ, dj.isActive {
+                        HStack(spacing: 12) {
+                            Image(systemName: "mic.circle.fill").foregroundStyle(.orange)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Este iPhone (DJ de Spotify)").lineLimit(1)
+                                Text("\(dj.stateTitle) — \(dj.stateArtist)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            Spacer()
+                            Text("SONANDO").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
+                            Button("Detener") { dj.stop() }
+                                .font(.caption.weight(.semibold))
+                        }
+                    }
                     HStack(spacing: 12) {
                         Image(systemName: "airplayaudio").foregroundStyle(.secondary)
                         Text("AirPlay / Bluetooth (sistema)")

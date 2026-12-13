@@ -31,6 +31,8 @@ final class AppModel {
     let spotifyPlayback: SpotifyPlayback
     /// Catalogo de Spotify compartido por Home y la pestana (una carga, TTL).
     let spotifyCatalogue: SpotifyCatalogue
+    /// DJ de Spotify con voz dentro de la app (WKWebView + SDK en local, solo iOS).
+    let spotifyDJ: SpotifyWebDJController?
     let lastFM: LastFM
     /// The video player, beside the songs' (Koda/Video).
     let videos: VideoPlayback
@@ -142,6 +144,8 @@ final class AppModel {
             Task { await spotifyAuth.refreshProfile() }
         }
         videos = VideoPlayback(music: music)
+        let spotifyDJController = Platform.isMac ? nil : SpotifyWebDJController(auth: spotifyAuth, api: spotifyAPI, player: player)
+        self.spotifyDJ = spotifyDJController
         // Before profiles the name lived in the defaults and the library at the top of the folder;
         // the roster moves both into the first profile.
         roster = ProfileRoster(root: directory, legacyName: UserDefaults.standard.string(forKey: "koda.profile.name"))
@@ -166,12 +170,15 @@ final class AppModel {
                 _ = await ImagePipeline.shared.image(artwork.url(pixels: 600), pixels: 600)
             }
         })
-        player.onSongStarted = { [library, videos] song in
+        player.onSongStarted = { [library, videos, spotifyDJController] song in
+            // Koda suena: el DJ web cede la escena al momento.
+            spotifyDJController?.stop()
             // A song and a video never play over each other.
             videos.pause()
             if settings.savesListeningHistory { library.recordPlay(song) }
         }
-        videos.onWatch = { [library] video in
+        videos.onWatch = { [library, spotifyDJController] video in
+            spotifyDJController?.stop()
             if settings.savesListeningHistory { library.recordWatch(video) }
         }
         videos.resumePosition = { [library] id in library.videoProgress[id]?.resumeAt }

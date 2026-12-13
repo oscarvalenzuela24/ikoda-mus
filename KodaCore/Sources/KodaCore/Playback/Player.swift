@@ -25,6 +25,13 @@ func trace(_ message: @autoclosure () -> String) {
 /// and becomes the main one, while the old one fades out and is let go. Every load is tagged with the queue occurrence it is for and
 /// a generation; anything that comes back after the queue has moved on is
 /// dropped rather than applied to whatever is current by then.
+/// A transport command from the system (Lock Screen, Control Center, headphones, Siri),
+/// offered to an external session before Koda acts on it.
+public enum ExternalPlaybackCommand: Sendable {
+    case play, pause, toggle, next, previous
+    case seek(TimeInterval), shuffle(Bool), repeatMode(RepeatMode)
+}
+
 @MainActor
 @Observable
 public final class Player {
@@ -215,6 +222,20 @@ public final class Player {
     public var onItemHeard: ((QueueItem, TimeInterval) -> Void)?
     /// Songs the listener asked not to be offered; radio and autoplay leave them out.
     public var isUnwanted: ((Song) -> Bool)?
+    /// Offered transport commands while an external session (the Spotify Web DJ in a
+    /// WKWebView) owns playback. Return true = handled, Koda's own action is skipped.
+    @ObservationIgnored public var externalCommandHandler: (@MainActor (ExternalPlaybackCommand) -> Bool)?
+
+    /// True while an external session owns the Lock Screen; Koda stops writing Now Playing
+    /// (releasing it republishes from the queue at once).
+    @ObservationIgnored public var externalSessionOwnsNowPlaying = false {
+        didSet { if !externalSessionOwnsNowPlaying { updateNowPlaying() } }
+    }
+
+    private func offerExternal(_ command: ExternalPlaybackCommand) -> Bool {
+        externalCommandHandler?(command) ?? false
+    }
+
     /// Loads artwork for the lock screen; set by the app, which owns image decoding.
     public var artworkLoader: (@MainActor (URL) async -> MPMediaItemArtwork?)?
     /// The song's animated covers for the Lock Screen, keyed by Now Playing property
@@ -375,6 +396,7 @@ public final class Player {
 
     /// `source` names who asked, for the log: a pause nobody remembers asking for has to be traced.
     public func togglePlayPause(from source: String = "unnamed caller") {
+        if offerExternal(.toggle) { return }
         AutoMixLog.note("\(wantsToPlay ? "pause" : "play") asked by \(source)")
         wantsToPlay ? pause(from: source) : resume()
     }
@@ -535,7 +557,7 @@ public final class Player {
         phase = .idle
         duration = 0
         timeAnchor = TimeAnchor(position: 0, date: Date(), rate: 0)
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        if !externalSessionOwnsNowPlaying { MPNowPlayingInfoCenter.default().nowPlayingInfo = nil }
         persistQueue()
     }
 
@@ -1258,7 +1280,7 @@ public final class Player {
             // The same song again: iOS's Lock Screen keeps its own clock per song and, given the
             // same song with a new elapsed time, can stay at its end (-0:00). A fresh entry
             // makes it start over, as for a new song; `updateNowPlaying` below fills it.
-            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            if !externalSessionOwnsNowPlaying { MPNowPlayingInfoCenter.default().nowPlayingInfo = nil }
             nowPlayingArtworkFor = nil
             nowPlayingAnimatedFor = nil
             AutoMixLog.note("repeat one came round: Now Playing restarted")
@@ -1533,36 +1555,63 @@ public final class Player {
         let center = MPRemoteCommandCenter.shared()
         center.playCommand.addTarget { @Sendable [weak self] _ in
             AutoMixLog.note("play asked by the system (Lock Screen, Control Center, headphones)")
-            Task { @MainActor in self?.resume() }
+            Task { @MainActor in
+                if self?.offerExternal(.play) == true { return }
+                self?.resume()
+            }
             return .success
         }
         center.pauseCommand.addTarget { @Sendable [weak self] _ in
             AutoMixLog.note("pause asked by the system (Lock Screen, Control Center, headphones)")
-            Task { @MainActor in self?.pause(from: "the system's pause command") }
+            Task { @MainActor in
+                if self?.offerExternal(.pause) == true { return }
+                self?.pause(from: "the system's pause command")
+            }
             return .success
         }
         center.togglePlayPauseCommand.addTarget { @Sendable [weak self] _ in
             Task { @MainActor in self?.togglePlayPause(from: "the system (Lock Screen, Control Center, headphones)") }
             return .success
         }
-        center.nextTrackCommand.addTarget { @Sendable [weak self] _ in Task { @MainActor in self?.next() }; return .success }
-        center.previousTrackCommand.addTarget { @Sendable [weak self] _ in Task { @MainActor in self?.previous() }; return .success }
+        center.nextTrackCommand.addTarget { @Sendable [weak self] _ in
+            Task { @MainActor in
+                if self?.offerExternal(.next) == true { return }
+                self?.next()
+            }
+            return .success
+        }
+        center.previousTrackCommand.addTarget { @Sendable [weak self] _ in
+            Task { @MainActor in
+                if self?.offerExternal(.previous) == true { return }
+                self?.previous()
+            }
+            return .success
+        }
         center.changePlaybackPositionCommand.addTarget { @Sendable [weak self] event in
             guard let event = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
             let time = event.positionTime
-            Task { @MainActor in self?.seek(to: time) }
+            Task { @MainActor in
+                if self?.offerExternal(.seek(time)) == true { return }
+                self?.seek(to: time)
+            }
             return .success
         }
         center.changeShuffleModeCommand.addTarget { @Sendable [weak self] event in
             guard let event = event as? MPChangeShuffleModeCommandEvent else { return .commandFailed }
             let on = event.shuffleType != .off
-            Task { @MainActor in self?.setShuffle(on) }
+            Task { @MainActor in
+                if self?.offerExternal(.shuffle(on)) == true { return }
+                self?.setShuffle(on)
+            }
             return .success
         }
         center.changeRepeatModeCommand.addTarget { @Sendable [weak self] event in
             guard let event = event as? MPChangeRepeatModeCommandEvent else { return .commandFailed }
             let mode: RepeatMode = switch event.repeatType { case .one: .one; case .all: .all; default: .off }
-            Task { @MainActor in self?.setRepeat(mode) }
+            Task { @MainActor in
+                if self?.offerExternal(.repeatMode(mode)) == true { return }
+                self?.setRepeat(mode)
+            }
             return .success
         }
         center.skipForwardCommand.isEnabled = false
@@ -1570,12 +1619,17 @@ public final class Player {
     }
 
     private func updateRemoteCommandState() {
+        guard !externalSessionOwnsNowPlaying else { return }
         let center = MPRemoteCommandCenter.shared()
         center.changeShuffleModeCommand.currentShuffleType = queue.isShuffled ? .items : .off
         center.changeRepeatModeCommand.currentRepeatType = switch queue.repeatMode { case .off: .off; case .all: .all; case .one: .one }
     }
 
+    /// Republish Now Playing from the queue (after an external session releases it).
+    public func requestUpdateNowPlaying() { updateNowPlaying() }
+
     private func updateNowPlaying() {
+        guard !externalSessionOwnsNowPlaying else { return }
         let infoCenter = MPNowPlayingInfoCenter.default()
         guard let song = queue.current?.song else {
             infoCenter.nowPlayingInfo = nil
@@ -1605,7 +1659,7 @@ public final class Player {
             let songId = song.id
             Task {
                 guard let artwork = await loader(url) else { return }
-                guard queue.current?.song.id == songId else { return }
+                guard !externalSessionOwnsNowPlaying, queue.current?.song.id == songId else { return }
                 var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
                 info[MPMediaItemPropertyArtwork] = artwork
                 MPNowPlayingInfoCenter.default().nowPlayingInfo = info
@@ -1616,7 +1670,7 @@ public final class Player {
             let songId = song.id
             Task {
                 let animated = await loader(song)
-                guard !animated.isEmpty, queue.current?.song.id == songId else { return }
+                guard !externalSessionOwnsNowPlaying, !animated.isEmpty, queue.current?.song.id == songId else { return }
                 var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
                 for (key, artwork) in animated where MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys.contains(key) {
                     info[key] = artwork

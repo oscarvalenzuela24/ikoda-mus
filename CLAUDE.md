@@ -66,7 +66,7 @@ Koda/                the app target
                      VideoBrowseViews (ExploreTopic + ExploreView, VideoPlaylistView for WL/LL, SubscribedChannelsView)
   Onboarding/        OnboardingView (welcome → account → taste), TasteModel, TasteSetupViews (artists grid, genre chips, deck), TastePreview
   Player/            NowPlayingView (+ TransportControls), MiniPlayer (PlayPauseButton), QueuePanel, lyrics views, SleepTimer,
-                     SmartCropFallback (sin loop de Apple: clip Smart Crop para la portada y la Lock Screen)
+                     SmartCropFallback (sin loop de Apple: clip Smart Crop para la portada y la Lock Screen), SpotifyWebDJ (DJ de Spotify con voz en WKWebView oculta solo-iOS: SDK local, transporte REST, cede Lock Screen al Player)
   Components/        SongRow, Cards (ItemCard, CollectionMenuItems, CollectionPreview), ShelfView, Loading (LoadState, AsyncContent, placeholders), SongActions (SongMenuItems),
                      MotionLoop (any Apple loop over a still; AppModel.appleArtist),
                      SongSelection (SongSelectionBar: multi-select, iPhone)
