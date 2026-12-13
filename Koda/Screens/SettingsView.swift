@@ -133,7 +133,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Look and Feel")
                 } footer: {
-                    Text("The colours of the playing song's cover drift behind Now Playing. Turned off, they hold still. They always hold still with Reduce Motion on.\n\nAnimated Art (Apple Music loops) is off by default in this edition: cover clips are made on the device from the still cover by Smart Crop, in Now Playing and on the Lock Screen, so every cover can move. Turn Animated Art on to also allow Apple's own loops.")
+                    Text("The colours of the playing song's cover drift behind Now Playing. Turned off, they hold still. They always hold still with Reduce Motion on.\n\nAnimated Art (Apple Music loops) is off by default in this edition, and in the app the album cover stays as it is. Smart Crop makes the extended cover for the Lock Screen only. Turn Animated Art on to also animate covers in the app with Apple's loops.")
                 }
 
                 Section {

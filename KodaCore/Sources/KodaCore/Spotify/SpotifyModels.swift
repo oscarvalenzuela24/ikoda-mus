@@ -108,8 +108,14 @@ extension SpotifyError: LocalizedError {
             return "Spotify no devolvio el codigo de acceso."
         case .http(let code, let detail):
             let clean = detail.trimmingCharacters(in: .whitespacesAndNewlines)
-            if code == 401 || code == 403 {
-                return "Spotify rechazo el acceso (HTTP \(code))\(clean.isEmpty ? "" : ": \(clean)"). Vuelve a conectar tu cuenta."
+            if code == 401 {
+                return "Spotify rechazo el token (HTTP 401)\(clean.isEmpty ? "" : ": \(clean)"). Vuelve a conectar tu cuenta."
+            }
+            if code == 403 {
+                if clean.localizedCaseInsensitiveContains("premium") {
+                    return "Esta accion requiere Spotify Premium (HTTP 403): \(clean)"
+                }
+                return "Spotify denego esta operacion (HTTP 403)\(clean.isEmpty ? "" : ": \(clean)"). No es el token: suele ser la politica de la app en Spotify (modo desarrollador / usuario autorizado) o del endpoint."
             }
             if code == 404 {
                 return "Spotify no encontro eso (HTTP 404)\(clean.isEmpty ? "" : ": \(clean)")."

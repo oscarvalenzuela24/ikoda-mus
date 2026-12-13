@@ -38,9 +38,7 @@ struct AnimatedCover: View {
         var art: AppSettings.AnimatedArt
         var allowed: Bool
         var shape: MotionArtwork.Shape
-        /// Smart Crop (mus) y el regreso a primer plano re-disparan la busqueda:
-        /// encender Smart Crop o volver de bloquear reevaluan la portada.
-        var smart: Bool
+        /// El regreso a primer plano reintenta la busqueda (loops de Apple).
         var refresh: Int
     }
 
@@ -54,7 +52,7 @@ struct AnimatedCover: View {
         }
         .animation(.smooth(duration: 0.6), value: isReady)
         .allowsHitTesting(false)
-        .task(id: Request(songID: song?.id, album: song?.album?.id, art: app.settings.animatedArt, allowed: playsAnimatedImages, shape: shape, smart: app.settings.smartArtworkEnabled, refresh: foregroundRefresh)) {
+        .task(id: Request(songID: song?.id, album: song?.album?.id, art: app.settings.animatedArt, allowed: playsAnimatedImages, shape: shape, refresh: foregroundRefresh)) {
             await find()
         }
         .onChange(of: scenePhase) { _, phase in
@@ -73,16 +71,9 @@ struct AnimatedCover: View {
         // Another album's loop never lingers over this song's cover while its own is looked for.
         // A song that arrived without its album may still have a cover known by its id.
         if song.album?.id == nil || loop?.album != song.album?.id { show(nil) }
-        // Smart Crop (mus) es el motor primario en este fork: el clip nace de la
-        // portada estatica y no depende del ajuste de loops de Apple (apagado
-        // por defecto). Los loops de Apple solo entran si Smart Crop no da clip.
-        #if os(iOS)
-        if app.settings.smartArtworkEnabled, !song.isVideo, song.artwork != nil, !Task.isCancelled,
-           let file = await SmartCropFallback.clipFile(for: song, shape: shape), !Task.isCancelled {
-            show(Loop(album: song.album?.id ?? "smartcrop:\(file.lastPathComponent)", file: file))
-            return
-        }
-        #endif
+        // En la app la portada es el album tal cual, sin extender: lo
+        // extendido (Smart Crop) es solo del Lock Screen. Aqui dentro solo
+        // animan los loops de Apple, y solo si el usuario los activa.
         guard setting != .off,
               let covers = await app.motionArtwork.covers(for: song, allowsCellular: setting.allowsCellular),
               covers.masters[shape] != nil,

@@ -101,7 +101,21 @@ public final class SpotifyPlayback {
     public func playDJ(player: Player, shuffled: Bool = false) async throws {
         playGeneration += 1
         let generation = playGeneration
-        let tracks = try await djTracks()
+        let tracks: [SpotifyTrack]
+        do {
+            tracks = try await djTracks()
+        } catch let error as SpotifyError {
+            // La playlist oficial del DJ puede venir restringida por la app
+            // (403 de politica): la sesion aqui se arma desde Me gusta, que
+            // sigue siendo catalogo de Spotify resuelto en local.
+            if case .http(let code, _) = error, code == 403 || code == 404 {
+                let liked = (try? await api.likedTracks(maxPages: 2)) ?? []
+                guard !liked.isEmpty else { throw error }
+                tracks = liked
+            } else {
+                throw error
+            }
+        }
         guard !tracks.isEmpty else { throw SpotifyError.unresolved("la sesion del DJ (vacia)") }
         var window = Array(tracks.prefix(60))
         if shuffled { window.shuffle() }

@@ -5,15 +5,20 @@ import Foundation
 /// repita las peticiones que ya hizo la pestana ni al reves. El Home lee de
 /// aqui directamente (sin estado propio), asi caben huecos reservados y el
 /// refresco (tirar del Home) actualiza todo con `refresh(force:)`.
+///
+/// Cada endpoint carga por su cuenta: si Spotify deniega uno (403 de politica
+/// de la app, modo desarrollador...) los demas siguen enseñandose con lo que
+/// tengan, y el error queda etiquetado por endpoint en `lastError`.
 @MainActor
 @Observable
 public final class SpotifyCatalogue {
     public private(set) var playlists: [SpotifyPlaylist] = []
     public private(set) var liked: [SpotifyTrack] = []
     public private(set) var recent: [SpotifyTrack] = []
-    /// True desde la primera carga intentada (aunque falle: Home deja de
-    /// dibujar huecos reservados y muestra lo que haya).
+    /// True desde el primer intento (aunque falle: Home deja de dibujar
+    /// huecos reservados y muestra lo que haya).
     public private(set) var isLoaded = false
+    /// Primer error de la ultima carga, etiquetado: "Tus playlists: ...".
     public private(set) var lastError: String?
 
     private let api: SpotifyAPIClient
@@ -27,8 +32,9 @@ public final class SpotifyCatalogue {
         self.api = api
     }
 
-    /// Carga playlists, Me gusta y lo reciente. Sin `force`, reutiliza lo
-    /// cargado si esta dentro del TTL. Llamadas simultaneas comparten una.
+    /// Carga playlists, Me gusta y lo reciente (cada uno por su cuenta).
+    /// Sin `force`, reutiliza lo cargado si esta dentro del TTL y sin error.
+    /// Llamadas simultaneas comparten una misma pasada.
     public func refresh(force: Bool = false) async {
         if !force, let loadedAt, Date().timeIntervalSince(loadedAt) < Self.ttl, isLoaded, lastError == nil {
             return
@@ -38,20 +44,23 @@ public final class SpotifyCatalogue {
             if !force { return }
         }
         let task = Task {
+            var firstError: String?
             do {
-                async let playlistsTask = self.api.myPlaylists()
-                async let likedTask = self.api.likedTracks()
-                async let recentTask = self.api.recentlyPlayed()
-                let loadedPlaylists = try await playlistsTask
-                let loadedLiked = try await likedTask
-                let loadedRecent = try? await recentTask
-                self.playlists = loadedPlaylists
-                self.liked = loadedLiked
-                self.recent = loadedRecent ?? []
-                self.lastError = nil
+                self.playlists = try await self.api.myPlaylists()
             } catch {
-                self.lastError = error.localizedDescription
+                if firstError == nil { firstError = "Tus playlists: " + error.localizedDescription }
             }
+            do {
+                self.liked = try await self.api.likedTracks()
+            } catch {
+                if firstError == nil { firstError = "Me gusta: " + error.localizedDescription }
+            }
+            do {
+                self.recent = try await self.api.recentlyPlayed()
+            } catch {
+                if firstError == nil { firstError = "Escuchado reciente: " + error.localizedDescription }
+            }
+            self.lastError = firstError
             self.isLoaded = true
             self.loadedAt = Date()
             self.inFlight = nil

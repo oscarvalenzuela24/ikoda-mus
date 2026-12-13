@@ -132,7 +132,12 @@ struct SpotifyView: View {
                 Label("Me gusta (\(catalogue.liked.count))", systemImage: "heart.fill")
             }
             ForEach(catalogue.playlists) { playlist in
-                NavigationLink(value: Route.spotifyPlaylist(playlist)) {
+                // Destino directo: esta vista se abre desde Ajustes (sin el
+                // registro de destinos de la antigua pestana). En el Home la
+                // estanteria si usa Route.spotifyPlaylist con su stack.
+                NavigationLink {
+                    SpotifyPlaylistDetailView(playlist: playlist)
+                } label: {
                     Label(playlist.name, systemImage: "music.note.list")
                 }
             }
@@ -466,6 +471,11 @@ struct SpotifyPlaylistsShelf: View {
                     }
                 }
                 .loadingPlaceholder()
+            } else if let errorText = catalogue.lastError {
+                Text(errorText)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 20)
             }
         }
         .task { await catalogue.refresh() }

@@ -50,7 +50,8 @@ public final class SpotifyAPIClient {
             let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
             guard (200..<300).contains(code) else {
                 let msg = ((obj["error"] as? [String: Any])?["message"] as? String) ?? "HTTP \(code)"
-                throw SpotifyError.http(code, msg)
+                // Etiquetado por endpoint: el 403 se diagnostica solo en pantalla.
+                throw SpotifyError.http(code, "\(method) \(path): \(msg)")
             }
             return obj
         }

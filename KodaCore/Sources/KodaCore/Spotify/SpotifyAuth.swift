@@ -201,6 +201,7 @@ public final class SpotifyAuth {
 
     public func disconnect() {
         authGeneration += 1
+        refreshInFlight = nil
         tokens = nil
         Self.deleteTokens(service: Self.service, fallback: fallbackFile)
         isConnected = false

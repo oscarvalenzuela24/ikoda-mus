@@ -443,12 +443,12 @@ final class AppModel {
 /// The iPhone's tabs: Home, Library and Search in music mode; Videos, Subscriptions, the
 /// watched list and Search in video mode.
 enum AppTab: Hashable {
-    case home, radio, library, search, spotify
+    case home, radio, library, search
     case videos, subscriptions, watched, videoSearch
 
     var mode: AppSettings.Mode {
         switch self {
-        case .home, .radio, .library, .search, .spotify: .music
+        case .home, .radio, .library, .search: .music
         case .videos, .subscriptions, .watched, .videoSearch: .video
         }
     }
