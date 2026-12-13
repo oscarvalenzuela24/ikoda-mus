@@ -2,11 +2,27 @@ import KodaCore
 import SwiftUI
 
 /// Lyrics for the playing song: synced ones follow the song (word by word when the
-/// provider has word timing) and a tap on a line seeks to it.
+/// provider has word timing) and a tap on a line seeks to it. During an external
+/// Spotify session the lookup keys on the external track (a carrier Song used
+/// only as the lyrics query — it never reaches Player/Library/LikeButton).
 struct LyricsPanel: View {
     @Environment(AppModel.self) private var app
     @Environment(Player.self) private var player
     @State private var state: LoadState<Lyrics?> = .loading
+
+    private var external: SpotifyExternalSessionController? {
+        app.spotifyExternal?.isActive == true ? app.spotifyExternal : nil
+    }
+
+    /// La cancion efectiva: la externa (portadora) o la local.
+    private var effectiveSong: Song? {
+        if let ext = external {
+            return Song(id: "spotify:\(ext.trackId)", title: ext.stateTitle, artistLine: ext.stateArtist,
+                        artists: [], album: ext.albumTitle.map { AlbumRef(id: "", title: $0) },
+                        duration: ext.durationSec > 0 ? ext.durationSec : nil, artwork: ext.artwork)
+        }
+        return player.current
+    }
 
     var body: some View {
         Group {
@@ -26,15 +42,16 @@ struct LyricsPanel: View {
                 }
                 .scrollIndicators(.hidden)
             case .loaded(.synced(let lines)?):
-                SyncedLyrics(lines: lines)
+                SyncedLyrics(lines: lines, external: external, song: effectiveSong)
             }
         }
         .frame(maxHeight: .infinity)
-        .task(id: LyricsRequest(songId: player.current?.id, sources: app.settings.lyricsSources)) {
-            guard let song = player.current else { return }
+        .task(id: LyricsRequest(songId: effectiveSong?.id, sources: app.settings.lyricsSources)) {
+            guard let song = effectiveSong else { return }
+            let wantedId = song.id
             state = .loading
             let found = await app.lyrics.lyrics(for: song, sources: app.settings.lyricsSources)
-            guard player.current?.id == song.id else { return }
+            guard !Task.isCancelled, effectiveSong?.id == wantedId else { return }
             state = .loaded(found)
         }
     }

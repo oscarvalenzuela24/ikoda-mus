@@ -120,6 +120,7 @@ struct Scrubber: View {
 /// the distance dragged, so brushing its loud end never jumps to full volume.
 struct VolumeSlider: View {
     @Environment(Player.self) private var player
+    @Environment(AppModel.self) private var app
     #if os(iOS)
     @State private var volume = SystemVolume()
     #endif
@@ -176,10 +177,16 @@ struct VolumeSlider: View {
         .accessibilityAdjustableAction { direction in
             setLevel(level + (direction == .increment ? 0.0625 : -0.0625))
         }
+        // Sin volumen conocido del aparato (a veces Alexa no lo reporta): atenuado y quieto.
+        .disabled(app.spotifyExternal?.isActive == true && app.spotifyExternal?.volumePercent == nil)
+        .opacity(app.spotifyExternal?.isActive == true && app.spotifyExternal?.volumePercent == nil ? 0.4 : 1)
     }
 
     /// The phone's media volume; on the Mac, where no app can set the system's, Koda's own.
     private var level: Float {
+        if let ext = app.spotifyExternal, ext.isActive {
+            return Float(ext.volumePercent ?? 0) / 100
+        }
         #if os(iOS)
         Platform.isMac ? player.volume : volume.level
         #else
@@ -189,6 +196,10 @@ struct VolumeSlider: View {
 
     private func setLevel(_ value: Float) {
         let clamped = min(1, max(0, value))
+        if let ext = app.spotifyExternal, ext.isActive {
+            ext.setVolume(Int((clamped * 100).rounded()))
+            return
+        }
         #if os(iOS)
         if Platform.isMac { player.volume = clamped } else { volume.set(clamped) }
         #else

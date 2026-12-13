@@ -13,6 +13,8 @@ final class SleepTimer {
 
     private(set) var mode: Mode = .off
     private let player: Player
+    /// Sesion externa (la pone AppModel): al expirar se pausa el aparato, no lo local.
+    weak var external: SpotifyExternalSessionController?
     private var task: Task<Void, Never>?
 
     static let presets = [5, 10, 15, 30, 45, 60, 90]
@@ -30,7 +32,11 @@ final class SleepTimer {
         task = Task { [weak self] in
             try? await Task.sleep(for: .seconds(minutes * 60))
             guard !Task.isCancelled, let self, self.mode == .at(end) else { return }
-            self.player.pause(from: "the sleep timer")
+            if let external, external.isActive {
+                external.pauseFromUI()
+            } else {
+                self.player.pause(from: "the sleep timer")
+            }
             self.mode = .off
         }
     }
@@ -38,6 +44,25 @@ final class SleepTimer {
     func stopAtEndOfSong() {
         cancel()
         mode = .endOfSong
+        if let external, external.isActive {
+            // Sin item local que termine: se vigila la posicion externa.
+            task = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(1))
+                    guard let self, self.mode == .endOfSong else { return }
+                    guard let ext = self.external, ext.isActive else {
+                        self.mode = .off
+                        return
+                    }
+                    if !ext.isPaused, ext.durationSec > 0, ext.position() >= ext.durationSec - 0.5 {
+                        ext.pauseFromUI()
+                        self.mode = .off
+                        return
+                    }
+                }
+            }
+            return
+        }
         player.stopsAtEndOfSong = true
         // The player clears the flag when it pauses; follow it so the timer shows off again.
         task = Task { [weak self] in

@@ -27,6 +27,14 @@ final class SpotifyExternalSessionController {
     private(set) var durationMs: Double = 0
     private(set) var shuffleOn = false
     private(set) var repeatState = "off"
+    private(set) var volumePercent: Int?
+    /// Me gusta de la cancion actual (nil = aun sin saber).
+    private(set) var currentTrackLiked: Bool?
+    /// Cola del dispositivo, bajo demanda (solo cuando el panel la pide).
+    private(set) var queueCurrentlyPlaying: SpotifyTrack?
+    private(set) var queueTracks: [SpotifyTrack] = []
+    private(set) var queueIsPlaying = false
+    private(set) var queueNote: String?
     var lastError: String?
 
     /// Paleta de la portada externa (tinte/progreso/mesh la siguen).
@@ -40,6 +48,10 @@ final class SpotifyExternalSessionController {
     weak var webDJ: SpotifyWebDJController?
 
     private var pollTask: Task<Void, Never>?
+    private var volumeTask: Task<Void, Never>?
+    private var queueWanted = false
+    /// Generacion de sesion: lo en vuelo de una sesion anterior no pisa la nueva.
+    private var sessionGeneration = 0
     private var progressMs: Double = 0
     private var fetchedAt: Date = .distantPast
     private var emptyPolls = 0
@@ -67,6 +79,7 @@ final class SpotifyExternalSessionController {
     /// Empieza a reflejar la sesion de `deviceId` (ya sonando o recien enviada).
     func begin(deviceId: String, name: String = "") {
         webDJ?.stop()
+        sessionGeneration += 1
         self.deviceId = deviceId
         if !name.isEmpty { deviceName = name }
         player.externalSessionOwnsNowPlaying = true
@@ -84,8 +97,11 @@ final class SpotifyExternalSessionController {
     func stop(pauseDevice: Bool = false) {
         guard isActive else { return }
         isActive = false
+        sessionGeneration += 1
         pollTask?.cancel()
         pollTask = nil
+        volumeTask?.cancel()
+        volumeTask = nil
         if pauseDevice, !deviceId.isEmpty {
             let api = self.api
             let target = deviceId
@@ -103,6 +119,13 @@ final class SpotifyExternalSessionController {
         durationMs = 0
         progressMs = 0
         isPaused = true
+        volumePercent = nil
+        currentTrackLiked = nil
+        queueCurrentlyPlaying = nil
+        queueTracks = []
+        queueIsPlaying = false
+        queueNote = nil
+        queueWanted = false
     }
 
     /// Adopcion al volver a la app: si Spotify ya suena fuera, se refleja.
@@ -165,6 +188,20 @@ final class SpotifyExternalSessionController {
         isPaused = !state.isPlaying
         shuffleOn = state.shuffleState
         repeatState = state.repeatState
+        if let volume = state.deviceVolumePercent, volumeTask == nil {
+            volumePercent = volume
+        }
+        if changedTrack {
+            currentTrackLiked = nil
+            let likedTrackId = trackId
+            Task { @MainActor in
+                let liked = try? await api.trackLiked(likedTrackId)
+                if trackId == likedTrackId { currentTrackLiked = liked }
+            }
+            if queueWanted {
+                Task { await refreshQueue() }
+            }
+        }
         if state.artworkURL != artworkURL {
             artworkURL = state.artworkURL
             if let url = state.artworkURL {
@@ -234,6 +271,114 @@ final class SpotifyExternalSessionController {
         }
     }
 
+    // MARK: Volumen, cola y me gusta (para las superficies)
+
+    func pauseFromUI() {
+        _ = handle(.pause)
+    }
+
+    func resumeFromUI() {
+        _ = handle(.play)
+    }
+
+    func setShuffleFromUI(_ on: Bool) {
+        _ = handle(.shuffle(on))
+    }
+
+    func cycleRepeatFromUI() {
+        let next: RepeatMode = repeatState == "track" ? .off : repeatState == "context" ? .one : .all
+        _ = handle(.repeatMode(next))
+    }
+
+    /// Volumen del dispositivo: optimista, con debounce de 250 ms (mus) y
+    /// restauracion desde el sondeo si el aparato lo rechaza.
+    func setVolume(_ percent: Int) {
+        guard isActive, !deviceId.isEmpty else { return }
+        let clamped = max(0, min(100, percent))
+        volumePercent = clamped
+        volumeTask?.cancel()
+        let api = self.api
+        let target = deviceId
+        volumeTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            do {
+                try await api.setVolume(deviceId: target, percent: clamped)
+                volumeTask = nil
+            } catch {
+                volumeTask = nil
+                await refreshNow()
+            }
+        }
+    }
+
+    /// El panel de cola se abre/cierra: solo entonces se pide la cola (mus).
+    func setQueueWanted(_ wanted: Bool) {
+        queueWanted = wanted
+        if wanted {
+            Task { await refreshQueue() }
+        }
+    }
+
+    func refreshQueue() async {
+        guard isActive, !deviceId.isEmpty else { return }
+        let generation = sessionGeneration
+        let target = deviceId
+        do {
+            let state = try await api.queue(deviceId: target)
+            guard isActive, sessionGeneration == generation else { return }
+            if state.queue != queueTracks || state.currentlyPlaying != queueCurrentlyPlaying {
+                queueTracks = state.queue
+                queueCurrentlyPlaying = state.currentlyPlaying
+            }
+            queueIsPlaying = state.isPlaying
+        } catch {
+            if sessionGeneration == generation {
+                queueNote = error.localizedDescription
+            }
+        }
+    }
+
+    /// Tocar una fila de la cola externa: como en mus, solo salta si es la
+    /// primera (Spotify no deja saltar a un tema concreto de la cola).
+    func playQueueItem(_ track: SpotifyTrack) async {
+        guard isActive, !deviceId.isEmpty else { return }
+        let generation = sessionGeneration
+        let target = deviceId
+        do {
+            let fresh = try await api.queue(deviceId: target)
+            guard isActive, sessionGeneration == generation else { return }
+            guard fresh.queue.first?.uri == track.uri else {
+                queueNote = "Spotify no deja saltar a un tema concreto de la cola: pulsa siguiente hasta llegar."
+                return
+            }
+            try await api.next(deviceId: target)
+            queueNote = nil
+            try? await Task.sleep(for: .milliseconds(1200))
+            guard isActive, sessionGeneration == generation else { return }
+            await refreshNow()
+            await refreshQueue()
+        } catch {
+            if sessionGeneration == generation {
+                queueNote = error.localizedDescription
+            }
+        }
+    }
+
+    /// Me gusta de Spotify con reverso optimista si la API lo rechaza.
+    func setLikedFromUI(_ liked: Bool) {
+        guard isActive, !trackId.isEmpty else { return }
+        let tid = trackId
+        currentTrackLiked = liked
+        Task { @MainActor in
+            do {
+                try await api.setTrackLiked(tid, liked: liked)
+            } catch {
+                if trackId == tid { currentTrackLiked = !liked }
+            }
+        }
+    }
+
     private func handle(_ command: ExternalPlaybackCommand) -> Bool {
         guard isActive, !deviceId.isEmpty else { return false }
         let api = self.api
@@ -262,11 +407,11 @@ final class SpotifyExternalSessionController {
             seek(toSeconds: time)
         case .shuffle(let on):
             shuffleOn = on
-            Task { try? await api.setShuffle(deviceId: target, on: on) }
+            Task { try? await api.setShuffle(deviceId: target, on: on); await refreshSoon() }
         case .repeatMode(let mode):
             repeatState = mode == .one ? "track" : mode == .all ? "context" : "off"
             let state = repeatState
-            Task { try? await api.setRepeat(deviceId: target, mode: state) }
+            Task { try? await api.setRepeat(deviceId: target, mode: state); await refreshSoon() }
         }
         return true
     }

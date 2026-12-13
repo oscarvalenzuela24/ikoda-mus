@@ -20,7 +20,9 @@ public final class SpotifyAPIClient {
         s.addingPercentEncoding(withAllowedCharacters: SpotifyAuth.strictAllowed) ?? s
     }
 
-    private func request(_ path: String, method: String = "GET", body: [String: Any]? = nil) async throws -> [String: Any] {
+    /// Una pasada con token por llamada: 401 fuerza un refresco y reintenta una
+    /// vez; 429/5xx en GET reintenta una vez tras 1 s. Devuelve codigo y cuerpo.
+    private func perform(_ path: String, method: String = "GET", body: [String: Any]? = nil) async throws -> (code: Int, data: Data) {
         guard let url = URL(string: "https://api.spotify.com/v1" + path) else {
             throw SpotifyError.http(-1, "URL invalida")
         }
@@ -46,15 +48,29 @@ public final class SpotifyAPIClient {
                 try? await Task.sleep(for: .seconds(1))
                 continue
             }
-            if code == 204 { return [:] }
-            let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
-            guard (200..<300).contains(code) else {
-                let msg = ((obj["error"] as? [String: Any])?["message"] as? String) ?? "HTTP \(code)"
-                // Etiquetado por endpoint: el 403 se diagnostica solo en pantalla.
-                throw SpotifyError.http(code, "\(method) \(path): \(msg)")
-            }
-            return obj
+            return (code, data)
         }
+    }
+
+    private func httpError(_ code: Int, _ data: Data, method: String, path: String) -> SpotifyError {
+        let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+        let msg = ((obj["error"] as? [String: Any])?["message"] as? String) ?? "HTTP \(code)"
+        return .http(code, "\(method) \(path): \(msg)")
+    }
+
+    private func request(_ path: String, method: String = "GET", body: [String: Any]? = nil) async throws -> [String: Any] {
+        let (code, data) = try await perform(path, method: method, body: body)
+        if code == 204 { return [:] }
+        guard (200..<300).contains(code) else { throw httpError(code, data, method: method, path: path) }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+    }
+
+    /// Como `request` pero para respuestas array (p. ej. contains -> [Bool]).
+    private func requestArray(_ path: String, method: String = "GET") async throws -> [Any] {
+        let (code, data) = try await perform(path, method: method)
+        if code == 204 { return [] }
+        guard (200..<300).contains(code) else { throw httpError(code, data, method: method, path: path) }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [Any] ?? []
     }
 
     // MARK: Dispositivos y transporte
@@ -145,6 +161,51 @@ public final class SpotifyAPIClient {
     /// {device_ids, play}) — la sesion continua donde estaba, sin uri nueva.
     public func transfer(deviceIds: [String], play: Bool = true) async throws {
         _ = try await request("/me/player", method: "PUT", body: ["device_ids": deviceIds, "play": play])
+    }
+
+    /// La cola del dispositivo (mus: GET /me/player/queue). Episodios/locales
+    /// se filtran con el mismo parseo que el resto del catalogo.
+    public func queue(deviceId: String?) async throws -> SpotifyQueueState {
+        let obj = try await request("/me/player/queue" + queryDevice(deviceId))
+        let currentlyRaw = obj["currently_playing"] as? [String: Any]
+        let currently = Self.parseTrack(currentlyRaw.flatMap { ($0["item"] as? [String: Any]) ?? $0 })
+        let rawQueue = (obj["queue"] as? [[String: Any]]) ?? []
+        let tracks = rawQueue.compactMap { Self.parseTrack(($0["item"] as? [String: Any]) ?? ($0["track"] as? [String: Any]) ?? $0) }
+        return SpotifyQueueState(currentlyPlaying: currently, queue: tracks, isPlaying: obj["is_playing"] as? Bool ?? false)
+    }
+
+    /// Volumen del dispositivo (mus: PUT /me/player/volume, con debounce en el llamante).
+    public func setVolume(deviceId: String?, percent: Int) async throws {
+        let clamped = max(0, min(100, percent))
+        _ = try await request("/me/player/volume?volume_percent=\(clamped)" + queryDevice(deviceId, prefix: "&"), method: "PUT")
+    }
+
+    /// ¿Guardada en Me gusta? Ruta nueva /me/library con respaldo a /me/tracks
+    /// ante 404, como en mus (su cuenta devolvia 403 en la vieja).
+    public func trackLiked(_ trackId: String) async throws -> Bool {
+        do {
+            let arr = try await requestArray("/me/library/contains?uris=\(encode("spotify:track:\(trackId)"))")
+            return arr.first as? Bool ?? false
+        } catch let error as SpotifyError {
+            if case .http(404, _) = error {
+                let arr = try await requestArray("/me/tracks/contains?ids=\(encode(trackId))")
+                return arr.first as? Bool ?? false
+            }
+            throw error
+        }
+    }
+
+    /// Guarda/quita de Me gusta (misma doble ruta que `trackLiked`).
+    public func setTrackLiked(_ trackId: String, liked: Bool) async throws {
+        do {
+            _ = try await request("/me/library?uris=\(encode("spotify:track:\(trackId)"))", method: liked ? "PUT" : "DELETE")
+        } catch let error as SpotifyError {
+            if case .http(404, _) = error {
+                _ = try await request("/me/tracks?ids=\(encode(trackId))", method: liked ? "PUT" : "DELETE")
+            } else {
+                throw error
+            }
+        }
     }
 
     // MARK: Catalogo

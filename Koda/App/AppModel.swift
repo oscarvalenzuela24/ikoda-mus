@@ -159,6 +159,7 @@ final class AppModel {
         library = Library(directory: roster.folder(for: roster.activeID))
         home = HomeModel(profile: roster.activeID)
         sleepTimer = SleepTimer(player: player)
+        sleepTimer.external = externalController
         let settings = settings
         // Songs can be gigabytes; they come back from YouTube, so they stay out of iCloud backups.
         var audioDirectory = directory.appending(path: "Audio")

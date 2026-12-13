@@ -12,6 +12,10 @@ import os
 /// few times a second, when the line changes.
 struct SyncedLyrics: View {
     let lines: [LyricLine]
+    /// Sesion externa (Spotify fuera): su reloj manda sobre el Player local.
+    var external: SpotifyExternalSessionController? = nil
+    /// Cancion portadora para compartir en externo (nil = la local de siempre).
+    var song: Song? = nil
     @Environment(AppModel.self) private var app
     @Environment(Player.self) private var player
     @Environment(Library.self) private var library
@@ -37,7 +41,7 @@ struct SyncedLyrics: View {
     }
 
     /// The listener's correction for this song; positive shows each line later.
-    private var offset: TimeInterval { player.current.map { library.lyricsOffset(for: $0.id) } ?? 0 }
+    private var offset: TimeInterval { external != nil ? 0 : (player.current.map { library.lyricsOffset(for: $0.id) } ?? 0) }
     private var hasDuet: Bool { lines.contains { $0.voice != .lead } }
 
     /// Whether Translation can take these lyrics into the listener's language; nil until asked.
@@ -82,7 +86,7 @@ struct SyncedLyrics: View {
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 0.1)) { context in
-            let time = player.position(at: context.date) + Self.lead - offset
+            let time = (external?.position(at: context.date) ?? player.position(at: context.date)) + Self.lead - offset
             let current = Lyrics.index(of: time, in: lines)
             let interlude = Interlude(lines: lines, current: current, time: time)
             ScrollViewReader { proxy in
@@ -94,21 +98,29 @@ struct SyncedLyrics: View {
                         ForEach(lines) { line in
                             let isCurrent = line.id == current && interlude == nil
                             LyricRow(line: line, isCurrent: isCurrent, distance: current.map { abs(line.id - $0) } ?? line.id + 1,
-                                     hasDuet: hasDuet, offset: offset, style: LyricsStyle(app.settings), player: player,
+                                     hasDuet: hasDuet, offset: offset, style: LyricsStyle(app.settings), player: player, external: external,
                                      extra: extra(for: line))
                                 .id(line.id)
                                 .contentShape(.rect)
                                 .onTapGesture {
-                                    player.seek(to: max(0, line.time + offset))
+                                    if let external {
+                                        external.seek(toSeconds: max(0, line.time + offset))
+                                    } else {
+                                        player.seek(to: max(0, line.time + offset))
+                                    }
                                     userScrolled = false
                                 }
                                 .contextMenu {
-                                    if let song = player.current, !line.text.isEmpty {
+                                    if let shareSong = song ?? player.current, !line.text.isEmpty {
                                         Button("Share Lyrics…", systemImage: "square.and.arrow.up") {
-                                            shareFrom = ShareStart(line: line.id, song: song)
+                                            shareFrom = ShareStart(line: line.id, song: shareSong)
                                         }
                                         Button("Play from Here", systemImage: "play") {
-                                            player.seek(to: max(0, line.time + offset))
+                                            if let external {
+                                                external.seek(toSeconds: max(0, line.time + offset))
+                                            } else {
+                                                player.seek(to: max(0, line.time + offset))
+                                            }
                                             userScrolled = false
                                         }
                                     }
@@ -343,6 +355,8 @@ struct LyricRow: View {
     /// preview outside the window, where the app's environment objects don't reach.
     let style: LyricsStyle
     let player: Player
+    /// Reloj externo en su lugar cuando hay sesion fuera (valor pasado, sin entorno).
+    var external: SpotifyExternalSessionController? = nil
     /// A translation or pronunciation shown under the line.
     var extra: String? = nil
     @Environment(\.colorScheme) private var colorScheme
@@ -374,7 +388,7 @@ struct LyricRow: View {
                 // copy is fully inked (the row's own fade dims it), so a crossfade under the row's
                 // spring lit the whole line for a moment before it filled from its first word.
                 if isCurrent {
-                    KaraokeLine(line: line, offset: offset, alignment: alignment, style: style, player: player)
+                    KaraokeLine(line: line, offset: offset, alignment: alignment, style: style, player: player, external: external)
                         .transition(.identity)
                 } else {
                     VStack(alignment: alignment, spacing: 6) {
@@ -434,13 +448,14 @@ private struct KaraokeLine: View {
     let alignment: HorizontalAlignment
     let style: LyricsStyle
     let player: Player
+    var external: SpotifyExternalSessionController? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var motion: Bool { style.motion && !reduceMotion }
 
     var body: some View {
-        TimelineView(.animation(paused: !player.wantsToPlay)) { context in
-            let time = player.position(at: context.date) + SyncedLyrics.lead - offset
+        TimelineView(.animation(paused: external.map { $0.isPaused } ?? !player.wantsToPlay)) { context in
+            let time = (external?.position(at: context.date) ?? player.position(at: context.date)) + SyncedLyrics.lead - offset
             VStack(alignment: alignment, spacing: 6) {
                 WordFlow(alignment: alignment, spacing: style.spacing) {
                     ForEach(Array(line.words.enumerated()), id: \.offset) { _, word in

@@ -99,6 +99,19 @@ public struct SpotifyPlaybackState: Sendable {
     }
 }
 
+/// La cola del dispositivo activo (GET /me/player/queue, como en mus).
+public struct SpotifyQueueState: Sendable {
+    public var currentlyPlaying: SpotifyTrack?
+    public var queue: [SpotifyTrack]
+    public var isPlaying: Bool
+
+    public init(currentlyPlaying: SpotifyTrack? = nil, queue: [SpotifyTrack] = [], isPlaying: Bool = false) {
+        self.currentlyPlaying = currentlyPlaying
+        self.queue = queue
+        self.isPlaying = isPlaying
+    }
+}
+
 public enum SpotifyError: Error, Sendable {
     // MARK: Mensajes legibles (sin esto, el error se ve como "SpotifyError error 0")
     case notConnected

@@ -24,6 +24,87 @@ struct QueuePanel: View {
     }
 
     var body: some View {
+        if let ext = model.spotifyExternal, ext.isActive {
+            externalQueue(ext)
+        } else {
+            localBody
+        }
+    }
+
+    /// La cola del dispositivo externo (Alexa/app) via REST, solo lectura salvo
+    /// el salto de mus (siguiente si es la primera) y shuffle/repeat. La rama
+    /// local ni se instancia en externo: ningun gesto/swipe/menu suyo puede
+    /// sonar local por accidente (auditoria de riesgos R1).
+    @ViewBuilder
+    private func externalQueue(_ ext: SpotifyExternalSessionController) -> some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 8) {
+                toggle("Shuffle", systemImage: "shuffle", isOn: ext.shuffleOn) {
+                    ext.setShuffleFromUI(!ext.shuffleOn)
+                }
+                toggle(ext.repeatState == "track" ? "Repeat One" : "Repeat",
+                       systemImage: ext.repeatState == "track" ? "repeat.1" : "repeat",
+                       isOn: ext.repeatState != "off") {
+                    ext.cycleRepeatFromUI()
+                }
+            }
+            HStack {
+                Text(ext.queueTracks.isEmpty && ext.queueCurrentlyPlaying == nil ? "Nothing Up Next" : "Up Next")
+                    .font(.scaled(.headline))
+                    .foregroundStyle(Color.primary)
+                Spacer()
+                Text(ext.deviceName.isEmpty ? "Spotify" : ext.deviceName)
+                    .font(.scaled(.subheadline))
+                    .foregroundStyle(Color.secondary)
+                    .lineLimit(1)
+            }
+            List {
+                Section {
+                    if let current = ext.queueCurrentlyPlaying {
+                        ExternalQueueRow(track: current)
+                            .contentShape(.rect)
+                            .onTapGesture { ext.resumeFromUI() }
+                            .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+                            .listRowBackground(Color.clear)
+                            .listRowSeparatorTint(Color.primary.opacity(0.15))
+                    }
+                    ForEach(Array(ext.queueTracks.enumerated()), id: \.offset) { _, track in
+                        ExternalQueueRow(track: track)
+                            .contentShape(.rect)
+                            .onTapGesture { Task { await ext.playQueueItem(track) } }
+                            .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+                            .listRowBackground(Color.clear)
+                            .listRowSeparatorTint(Color.primary.opacity(0.15))
+                    }
+                    if ext.queueTracks.isEmpty && ext.queueCurrentlyPlaying == nil {
+                        Text("Sin cola en este dispositivo.")
+                            .foregroundStyle(Color.secondary)
+                    }
+                    if let note = ext.queueNote {
+                        Text(note)
+                            .font(.scaled(.footnote))
+                            .foregroundStyle(Color.secondary)
+                    }
+                }
+            }
+            .listStyle(.plain)
+            .scrollEdgeEffectStyle(.soft, for: .all)
+            .scrollContentBackground(.hidden)
+            .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.04),
+                                         .init(color: .black, location: 0.94), .init(color: .clear, location: 1)],
+                                 startPoint: .top, endPoint: .bottom))
+        }
+        .task {
+            ext.setQueueWanted(true)
+            await ext.refreshQueue()
+        }
+        .onDisappear { ext.setQueueWanted(false) }
+        .onChange(of: ext.trackId) { _, _ in
+            Task { await ext.refreshQueue() }
+        }
+    }
+
+    private var localBody: some View {
         VStack(spacing: 12) {
             modeToggles
             // Above the list rather than a sticky section header: iOS draws those on a band
@@ -176,6 +257,23 @@ struct QueuePanel: View {
         .sensoryFeedback(.selection, trigger: isOn)
         .accessibilityLabel(title)
         .accessibilityValue(isOn ? "On" : "Off")
+    }
+}
+
+/// Fila externa: sin dependencias de entorno (tambien la dibuja el preview de Mac).
+private struct ExternalQueueRow: View {
+    let track: SpotifyTrack
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ArtworkView(artwork: track.artwork, size: 44, cornerRadius: 6)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(track.title).font(.scaled(.subheadline).weight(.medium)).lineLimit(1)
+                Text(track.artistLine).font(.scaled(.caption)).foregroundStyle(Color.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(Color.primary)
     }
 }
 

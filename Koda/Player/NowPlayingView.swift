@@ -104,24 +104,12 @@ struct NowPlayingView: View {
                     titleRow
                 case .lyrics:
                     compactHeader
-                    if extActive {
-                        ContentUnavailableView("Letra no disponible", systemImage: "quote.bubble",
-                                               description: Text("Esta sonando en \(external?.deviceName ?? "Spotify")"))
-                            .transition(.opacity)
-                    } else {
-                        LyricsPanel()
-                            .transition(.opacity.combined(with: .move(edge: .bottom)))
-                    }
+                    LyricsPanel()
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
                 case .queue:
                     compactHeader
-                    if extActive {
-                        ContentUnavailableView("Cola no disponible", systemImage: "list.bullet",
-                                               description: Text("Esta sonando en \(external?.deviceName ?? "Spotify")"))
-                            .transition(.opacity)
-                    } else {
-                        QueuePanel()
-                            .transition(.opacity.combined(with: .move(edge: .bottom)))
-                    }
+                    QueuePanel()
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
                 if case .failed(let message) = player.phase, !extActive {
                     FailureBanner(message: message) { player.resume() }
@@ -131,7 +119,7 @@ struct NowPlayingView: View {
                     .padding(.top, 20)
                 TransportControls()
                     .padding(.vertical, 18)
-                Group { if !extActive { VolumeSlider() } }
+                VolumeSlider()
                     .frame(height: 34)
                 bottomBar
                     .padding(.top, 14)
@@ -165,7 +153,7 @@ struct NowPlayingView: View {
                         .padding(.top, 16)
                     TransportControls()
                         .padding(.vertical, 12)
-                    Group { if !extActive { VolumeSlider() } }
+                    VolumeSlider()
                         .frame(height: 34)
                     bottomBar
                         .padding(.top, 10)
@@ -179,11 +167,7 @@ struct NowPlayingView: View {
                 .frame(width: showsMotionArt && panel != .artwork ? max(440, sideArtWidth - 48) : nil)
                 if panel != .artwork {
                     Group {
-                        if extActive {
-                            ContentUnavailableView(panel == .lyrics ? "Letra no disponible" : "Cola no disponible",
-                                                   systemImage: panel == .lyrics ? "quote.bubble" : "list.bullet",
-                                                   description: Text("Esta sonando en \(external?.deviceName ?? "Spotify")"))
-                        } else if panel == .lyrics { LyricsPanel() } else { QueuePanel() }
+                        if panel == .lyrics { LyricsPanel() } else { QueuePanel() }
                     }
                     .frame(maxWidth: 620, maxHeight: .infinity)
                     .padding(.vertical, 16)
@@ -220,7 +204,7 @@ struct NowPlayingView: View {
                 .accessibilityLabel("Close")
             }
             Spacer()
-            if app.sleepTimer.isActive, !extActive {
+            if app.sleepTimer.isActive {
                 SleepTimerPill()
                     .transition(.scale(scale: 0.8).combined(with: .opacity))
             } else {
@@ -324,10 +308,21 @@ struct NowPlayingView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     MarqueeText(text: extActive ? (external?.stateTitle ?? "") : (player.current?.title ?? ""), font: title)
                     artistButton(font: byline)
+                    if extActive, let deviceName = external?.deviceName, !deviceName.isEmpty {
+                        Text("En \(deviceName)")
+                            .font(.scaled(.caption2))
+                            .foregroundStyle(.white.opacity(0.55))
+                            .lineLimit(1)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 if let song = player.current, !extActive {
                     LikeButton(song: song)
+                } else if extActive, let ext = external {
+                    SpotifyLikeButton(trackId: ext.trackId, isLiked: ext.currentTrackLiked ?? false,
+                                      isKnown: ext.currentTrackLiked != nil) {
+                        ext.setLikedFromUI(!(ext.currentTrackLiked ?? false))
+                    }
                 }
             }
             .id(lineId)
@@ -353,7 +348,6 @@ struct NowPlayingView: View {
         HStack(spacing: 0) {
             panelButton(.lyrics, systemImage: "quote.bubble", activeImage: "quote.bubble.fill", label: "Lyrics")
                 .frame(maxWidth: .infinity)
-                .disabled(extActive)
             if app.spotifyAuth.isConnected {
                 // "Escuchar en" (mus): dispositivos Spotify/Alexa desde el
                 // reproductor; la salida AirPlay del sistema vive en la hoja.
@@ -378,7 +372,6 @@ struct NowPlayingView: View {
             }
             panelButton(.queue, systemImage: "list.bullet", activeImage: "list.bullet", label: "Queue")
                 .frame(maxWidth: .infinity)
-                .disabled(extActive)
         }
         .sheet(isPresented: $showsSpotifyDevices) {
             SpotifyDevicesSheet().appEnvironment(app)
@@ -431,6 +424,32 @@ struct MeshBackground: View {
             [0, 0.5 + b * 0.5], [0.5 + a, 0.5 + b], [1, 0.5 - a * 0.5],
             [0, 1], [0.5 - b * 0.5, 1], [1, 1],
         ]
+    }
+}
+
+/// Me gusta de Spotify en externo: espejo del LikeButton local contra la
+/// biblioteca de Spotify (nunca toca Library de Koda).
+struct SpotifyLikeButton: View {
+    let trackId: String
+    let isLiked: Bool
+    let isKnown: Bool
+    var onToggle: () -> Void
+
+    var body: some View {
+        Button(action: onToggle) {
+            Image(systemName: isLiked ? "heart.fill" : "heart")
+                .font(.scaled(.title3).weight(.semibold))
+                .foregroundStyle(isLiked ? Color.pink : .white)
+                .contentTransition(.symbolEffect(.replace))
+                .symbolEffect(.bounce, value: isLiked)
+                .frame(width: 44, height: 44, alignment: .trailing)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .disabled(trackId.isEmpty || !isKnown)
+        .opacity(isKnown ? 1 : 0.5)
+        .sensoryFeedback(.impact(weight: .light), trigger: isLiked)
+        .accessibilityLabel(isLiked ? "Unlike" : "Like")
     }
 }
 
