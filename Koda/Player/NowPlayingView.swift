@@ -302,13 +302,15 @@ struct NowPlayingView: View {
 
     /// The byline: one artist opens at a tap, several offer a choice.
     private func artistButton(font: Font) -> some View {
-        if extActive {
-            MarqueeText(text: external?.stateArtist ?? "", font: font)
-                .foregroundStyle(.white.opacity(0.7))
-        } else {
-            ArtistLinks(line: player.current?.artistLine ?? "", artists: player.current?.artists ?? [], open: { app.open(.artist($0)) }) {
-                MarqueeText(text: player.current?.artistLine ?? "", font: font)
+        Group {
+            if extActive {
+                MarqueeText(text: external?.stateArtist ?? "", font: font)
                     .foregroundStyle(.white.opacity(0.7))
+            } else {
+                ArtistLinks(line: player.current?.artistLine ?? "", artists: player.current?.artists ?? [], open: { app.open(.artist($0)) }) {
+                    MarqueeText(text: player.current?.artistLine ?? "", font: font)
+                        .foregroundStyle(.white.opacity(0.7))
+                }
             }
         }
     }
