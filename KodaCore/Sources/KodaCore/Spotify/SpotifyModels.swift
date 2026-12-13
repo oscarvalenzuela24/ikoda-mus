@@ -85,6 +85,7 @@ public struct SpotifyPlaybackState: Sendable {
 }
 
 public enum SpotifyError: Error, Sendable {
+    // MARK: Mensajes legibles (sin esto, el error se ve como "SpotifyError error 0")
     case notConnected
     case missingClientId
     case cancelled
@@ -92,4 +93,32 @@ public enum SpotifyError: Error, Sendable {
     case http(Int, String)
     case noDevice
     case unresolved(String)
+}
+
+extension SpotifyError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .notConnected:
+            return "Spotify no esta conectado. Conecta tu cuenta en la pestana Spotify."
+        case .missingClientId:
+            return "Falta el Client ID de Spotify. Pegalo en la pestana Spotify."
+        case .cancelled:
+            return "Conexion cancelada."
+        case .noCode:
+            return "Spotify no devolvio el codigo de acceso."
+        case .http(let code, let detail):
+            let clean = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+            if code == 401 || code == 403 {
+                return "Spotify rechazo el acceso (HTTP \(code))\(clean.isEmpty ? "" : ": \(clean)"). Vuelve a conectar tu cuenta."
+            }
+            if code == 404 {
+                return "Spotify no encontro eso (HTTP 404)\(clean.isEmpty ? "" : ": \(clean)")."
+            }
+            return "Error de Spotify (HTTP \(code))" + (clean.isEmpty ? "" : ": \(clean)")
+        case .noDevice:
+            return "No hay ningun dispositivo de Spotify activo (Alexa/Connect). Abre uno primero."
+        case .unresolved(let what):
+            return "No se encontro version en YouTube Music para \(what)."
+        }
+    }
 }

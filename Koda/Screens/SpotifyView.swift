@@ -378,3 +378,29 @@ struct SpotifyPlaylistDetailView: View {
         message = "\(songs.count) canciones en cola de descarga."
     }
 }
+
+/// Tus playlists de Spotify en el Home de Koda: la misma estanteria y las
+/// mismas tarjetas que el resto de Home; solo aparece conectado y con listas.
+struct SpotifyPlaylistsShelf: View {
+    @Environment(AppModel.self) private var app
+    @State private var playlists: [SpotifyPlaylist] = []
+
+    var body: some View {
+        Group {
+            if !playlists.isEmpty {
+                ShelfView(title: "Tus playlists de Spotify", strapline: "Spotify Premium") {
+                    ForEach(playlists) { playlist in
+                        NavigationLink {
+                            SpotifyPlaylistDetailView(playlist: playlist)
+                        } label: {
+                            CoverCard(artwork: playlist.artwork, title: playlist.name,
+                                      subtitle: playlist.detail ?? "", width: 140)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .task { playlists = (try? await app.spotifyAPI.myPlaylists()) ?? [] }
+    }
+}

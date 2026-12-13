@@ -389,6 +389,10 @@ struct HomeView: View {
 
         JumpBackIn()
 
+        if app.spotifyAuth.isConnected {
+            SpotifyPlaylistsShelf()
+        }
+
         if !content.quickPicks.isEmpty {
             SongColumnsShelf(title: content.quickPicksTitle, strapline: content.quickPicks == content.trending ? "Trending now" : "Start with these", songs: content.quickPicks) { index in
                 player.play(content.quickPicks, startAt: index)

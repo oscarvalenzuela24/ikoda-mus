@@ -53,7 +53,8 @@ Koda/                the app target
                      Snapshot (on-disk JSON of pages for cold launch)
   Screens/           iPhone screens (+ Mac bodies of shared ones): Home (HomeModel), Search (SearchModel), Album, Artist, Playlist, Settings…,
                      AudioSettingsViews (Equalizer, Audio Quality pages), LibrarySearchView (Your Library results, both platforms),
-                     SpotifyView (cuenta, DJ, dispositivos, catalogo y busqueda de Spotify; detalle de playlist con descarga agrupada)
+                     SpotifyView (cuenta, DJ, dispositivos, catalogo y busqueda de Spotify; detalle de playlist con descarga agrupada;
+                     SpotifyPlaylistsShelf en Home cuando hay sesion de Spotify)
   Mac/               Mac-only: MacRootView (sidebar, sections, Up Next glance), MacHomeView, MacBrowseSearch, MacComponents, MacSettingsView,
                      MacVideoWindow (full-screen video window), MacSidePanel (lyrics / Up Next inspector)
   Video/             VideoPlayback (the one AVPlayer: resume, autoplay, boost, mini player state), VideoPlayerView (controls + gestures),
