@@ -81,11 +81,12 @@ final class SpotifyWebDJController {
         _ = webViewOrCreate()
     }
 
-    private func evaluate(_ script: String) async -> Any? {
-        guard let webView else { return nil }
-        return await withCheckedContinuation { continuation in
-            webView.evaluateJavaScript(script) { value, _ in
-                continuation.resume(returning: value)
+    /// Solo efectos laterales: el resultado JS no cruza (no es `Sendable`).
+    private func evaluate(_ script: String) async {
+        guard let webView else { return }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            webView.evaluateJavaScript(script) { _, _ in
+                continuation.resume()
             }
         }
     }
