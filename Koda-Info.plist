@@ -12,6 +12,14 @@
 				<string>koda</string>
 			</array>
 		</dict>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>ivors.Koda.spotify</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>koda-spotify</string>
+			</array>
+		</dict>
 	</array>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Koda listens only while you search by voice.</string>

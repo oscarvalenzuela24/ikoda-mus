@@ -127,6 +127,14 @@ struct SettingsView: View {
                     } label: {
                         SettingLabel("Animated Art", systemImage: "sparkles.rectangle.stack.fill", tint: .pink)
                     }
+                    Toggle(isOn: $settings.smartArtworkEnabled) {
+                        SettingLabel("Portadas Smart Crop", systemImage: "crop", tint: .orange)
+                    }
+                    NavigationLink {
+                        SpotifyView()
+                    } label: {
+                        SettingLabel("Spotify (Connect y catalogo)", systemImage: "waveform.circle", tint: .green)
+                    }
                 } header: {
                     Text("Look and Feel")
                 } footer: {

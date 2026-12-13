@@ -24,6 +24,11 @@ final class AppModel {
     private(set) var home: HomeModel
     let settings = AppSettings()
     let downloads: Downloads
+    /// La capa Spotify de mus: cuenta (OAuth PKCE), Web API (Connect/Alexa,
+    /// catalogo, DJ) y el puente catalogo->motor de YouTube de Koda.
+    let spotifyAuth: SpotifyAuth
+    let spotifyAPI: SpotifyAPIClient
+    let spotifyPlayback: SpotifyPlayback
     let lastFM: LastFM
     /// The video player, beside the songs' (Koda/Video).
     let videos: VideoPlayback
@@ -125,6 +130,12 @@ final class AppModel {
             try await music.songDetails(id)?.album
         }
         player = Player(music: music, storageDirectory: directory)
+        spotifyAuth = SpotifyAuth(directory: directory)
+        spotifyAPI = SpotifyAPIClient(auth: spotifyAuth)
+        spotifyPlayback = SpotifyPlayback(api: spotifyAPI, music: music)
+        if spotifyAuth.isConnected {
+            Task { await spotifyAuth.refreshProfile() }
+        }
         videos = VideoPlayback(music: music)
         // Before profiles the name lived in the defaults and the library at the top of the folder;
         // the roster moves both into the first profile.
@@ -427,7 +438,7 @@ final class AppModel {
 /// The iPhone's tabs: Home, Library and Search in music mode; Videos, Subscriptions, the
 /// watched list and Search in video mode.
 enum AppTab: Hashable {
-    case home, radio, library, search
+    case home, radio, library, search, spotify
     case videos, subscriptions, watched, videoSearch
 
     var mode: AppSettings.Mode {

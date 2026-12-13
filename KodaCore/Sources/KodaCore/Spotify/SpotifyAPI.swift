@@ -1,0 +1,179 @@
+import Foundation
+
+/// Cliente Web API de Spotify sobre la sesion de SpotifyAuth: dispositivos
+/// (Connect/Alexa), transporte, cola, estado y catalogo (playlists, Me gusta,
+/// busqueda). El audio en este equipo NO va por aqui: lo resuelve el motor
+/// de YouTube de Koda (SpotifyPlayback); esto manda las ordenes a los
+/// dispositivos del ecosistema y lee el catalogo.
+@MainActor
+public final class SpotifyAPIClient {
+    public let auth: SpotifyAuth
+
+    public init(auth: SpotifyAuth) {
+        self.auth = auth
+    }
+
+    private func request(_ path: String, method: String = "GET", body: [String: Any]? = nil) async throws -> [String: Any] {
+        let token = try await auth.accessToken()
+        var req = URLRequest(url: URL(string: "https://api.spotify.com/v1" + path)!)
+        req.httpMethod = method
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        if let body {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        if code == 204 { return [:] }
+        let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+        guard (200..<300).contains(code) else {
+            let msg = ((obj["error"] as? [String: Any])?["message"] as? String) ?? "HTTP \(code)"
+            throw SpotifyError.http(code, msg)
+        }
+        return obj
+    }
+
+    // MARK: Dispositivos y transporte
+
+    public func devices() async throws -> [SpotifyDevice] {
+        let obj = try await request("/me/player/devices")
+        let list = (obj["devices"] as? [[String: Any]]) ?? []
+        return list.compactMap { d in
+            guard let id = d["id"] as? String else { return nil }
+            return SpotifyDevice(id: id, name: d["name"] as? String ?? "Dispositivo", type: d["type"] as? String ?? "", isActive: d["is_active"] as? Bool ?? false)
+        }
+    }
+
+    public func play(deviceId: String?, uris: [String]? = nil, contextUri: String? = nil, offsetUri: String? = nil, positionMs: Int? = nil) async throws {
+        var body: [String: Any] = [:]
+        if let contextUri {
+            body["context_uri"] = contextUri
+            if let offsetUri { body["offset"] = ["uri": offsetUri] }
+        } else if let uris {
+            body["uris"] = uris
+        }
+        if let positionMs { body["position_ms"] = positionMs }
+        _ = try await request("/me/player/play" + queryDevice(deviceId), method: "PUT", body: body.isEmpty ? nil : body)
+    }
+
+    public func pause(deviceId: String?) async throws {
+        _ = try await request("/me/player/pause" + queryDevice(deviceId), method: "PUT")
+    }
+
+    public func resume(deviceId: String?) async throws {
+        _ = try await request("/me/player/play" + queryDevice(deviceId), method: "PUT")
+    }
+
+    public func next(deviceId: String?) async throws {
+        _ = try await request("/me/player/next" + queryDevice(deviceId), method: "POST")
+    }
+
+    public func previous(deviceId: String?) async throws {
+        _ = try await request("/me/player/previous" + queryDevice(deviceId), method: "POST")
+    }
+
+    public func seek(deviceId: String?, positionMs: Int) async throws {
+        _ = try await request("/me/player/seek?position_ms=\(positionMs)" + queryDevice(deviceId, prefix: "&"), method: "PUT")
+    }
+
+    public func setShuffle(deviceId: String?, on: Bool) async throws {
+        _ = try await request("/me/player/shuffle?state=\(on)" + queryDevice(deviceId, prefix: "&"), method: "PUT")
+    }
+
+    public func setRepeat(deviceId: String?, mode: String) async throws {
+        _ = try await request("/me/player/repeat?state=\(mode)" + queryDevice(deviceId, prefix: "&"), method: "PUT")
+    }
+
+    public func addToQueue(deviceId: String?, uri: String) async throws {
+        var path = "/me/player/queue?uri=" + (uri.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? uri)
+        path += queryDevice(deviceId, prefix: "&")
+        _ = try await request(path, method: "POST")
+    }
+
+    public func currentlyPlaying() async throws -> SpotifyPlaybackState? {
+        let obj = try await request("/me/player")
+        guard let item = obj["item"] as? [String: Any], let id = item["id"] as? String else { return nil }
+        let artists = ((item["artists"] as? [[String: Any]]) ?? []).compactMap { $0["name"] as? String }
+        let device = obj["device"] as? [String: Any]
+        return SpotifyPlaybackState(
+            trackId: id,
+            title: item["name"] as? String ?? "",
+            artistLine: artists.joined(separator: ", "),
+            durationMs: (item["duration_ms"] as? Double) ?? Double((item["duration_ms"] as? Int) ?? 0),
+            progressMs: (obj["progress_ms"] as? Double) ?? Double((obj["progress_ms"] as? Int) ?? 0),
+            isPlaying: obj["is_playing"] as? Bool ?? false,
+            deviceId: device?["id"] as? String ?? "",
+            deviceName: device?["name"] as? String ?? "")
+    }
+
+    // MARK: Catalogo
+
+    public func myPlaylists() async throws -> [SpotifyPlaylist] {
+        let obj = try await request("/me/playlists?limit=50")
+        let items = (obj["items"] as? [[String: Any]]) ?? []
+        return items.compactMap { p in
+            guard let id = p["id"] as? String, let name = p["name"] as? String else { return nil }
+            let images = (p["images"] as? [[String: Any]]) ?? []
+            let owner = ((p["owner"] as? [String: Any])?["display_name"] as? String) ?? ""
+            return SpotifyPlaylist(id: id, name: name, detail: owner.isEmpty ? nil : owner,
+                                   trackCount: ((p["tracks"] as? [String: Any])?["total"] as? Int),
+                                   artworkURL: (images.first?["url"] as? String).flatMap(URL.init(string:)))
+        }
+    }
+
+    public func likedTracks(maxPages: Int = 4) async throws -> [SpotifyTrack] {
+        var tracks: [SpotifyTrack] = []
+        var offset = 0
+        for _ in 0..<maxPages {
+            let obj = try await request("/me/tracks?limit=50&offset=\(offset)")
+            let items = (obj["items"] as? [[String: Any]]) ?? []
+            for it in items {
+                if let t = Self.parseTrack(it["track"] as? [String: Any]) { tracks.append(t) }
+            }
+            if items.isEmpty || obj["next"] as? String == nil || obj["next"] is NSNull { break }
+            offset += items.count
+        }
+        return tracks
+    }
+
+    public func playlistTracks(id: String, maxPages: Int = 4) async throws -> [SpotifyTrack] {
+        var tracks: [SpotifyTrack] = []
+        var offset = 0
+        for _ in 0..<maxPages {
+            let obj = try await request("/playlists/\(id)/tracks?limit=100&offset=\(offset)")
+            let items = (obj["items"] as? [[String: Any]]) ?? []
+            for it in items {
+                if let t = Self.parseTrack(it["track"] as? [String: Any]) { tracks.append(t) }
+            }
+            if items.isEmpty || obj["next"] as? String == nil || obj["next"] is NSNull { break }
+            offset += items.count
+        }
+        return tracks
+    }
+
+    public func searchTracks(_ query: String, limit: Int = 20) async throws -> [SpotifyTrack] {
+        let q = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
+        let obj = try await request("/search?q=\(q)&type=track&limit=\(limit)")
+        let tracks = ((obj["tracks"] as? [String: Any])?["items"] as? [[String: Any]]) ?? []
+        return tracks.compactMap { Self.parseTrack($0) }
+    }
+
+    // MARK: Parseo
+
+    static func parseTrack(_ t: [String: Any]?) -> SpotifyTrack? {
+        guard let t, let id = t["id"] as? String, let name = t["name"] as? String else { return nil }
+        let artists = ((t["artists"] as? [[String: Any]]) ?? []).compactMap { $0["name"] as? String }
+        let album = t["album"] as? [String: Any]
+        let images = (album?["images"] as? [[String: Any]]) ?? []
+        let durMs = (t["duration_ms"] as? Double) ?? Double((t["duration_ms"] as? Int) ?? 0)
+        return SpotifyTrack(id: id, title: name, artistLine: artists.joined(separator: ", "),
+                            albumTitle: album?["name"] as? String, durationMs: durMs,
+                            artworkURL: (images.first?["url"] as? String).flatMap(URL.init(string:)))
+    }
+
+    private func queryDevice(_ deviceId: String?, prefix: String = "?") -> String {
+        guard let deviceId, !deviceId.isEmpty else { return "" }
+        let enc = deviceId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? deviceId
+        return "\(prefix)device_id=\(enc)"
+    }
+}

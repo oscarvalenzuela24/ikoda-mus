@@ -8,6 +8,7 @@ struct RootView: View {
     @State private var radioPath: [Route] = []
     @State private var libraryPath: [Route] = []
     @State private var searchPath: [Route] = []
+    @State private var spotifyPath: [Route] = []
     @State private var videosPath: [Route] = []
     @State private var subscriptionsPath: [Route] = []
     @State private var watchedPath: [Route] = []
@@ -51,6 +52,11 @@ struct RootView: View {
                 Tab("Library", systemImage: "square.stack.fill", value: AppTab.library) {
                     NavigationStack(path: $libraryPath) {
                         LibraryView().routeDestinations()
+                    }
+                }
+                Tab("Spotify", systemImage: "waveform.circle", value: AppTab.spotify) {
+                    NavigationStack(path: $spotifyPath) {
+                        SpotifyView().routeDestinations()
                     }
                 }
                 Tab(value: AppTab.search, role: .search) {
@@ -137,6 +143,7 @@ struct RootView: View {
             subscriptionsPath = []
             watchedPath = []
             videoSearchPath = []
+            spotifyPath = []
         }
         .onOpenURL { url in
             if !model.open(url) { model.linkError = "Koda can open links to YouTube and YouTube Music: songs, videos, albums, playlists, artists and channels." }
@@ -158,6 +165,7 @@ struct RootView: View {
             case .watched: watchedPath.append(route)
             case .videoSearch: videoSearchPath.append(route)
             case .search: searchPath.append(route)
+            case .spotify: spotifyPath.append(route)
             }
         }
     }

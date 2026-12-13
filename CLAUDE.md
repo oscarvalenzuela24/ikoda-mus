@@ -30,6 +30,12 @@ KodaCore/            Swift package: everything below the UI (has tests)
   Lyrics/, LastFM/   lyrics sources + parsing; Last.fm scrobbling
   MotionArtwork/     animated album covers and artists from Apple Music's catalogue: MotionArtworkCatalog (matching, HLS ladder, token; pure),
                      AppleArtist (+ artist matching, bio HTML → Markdown), MotionArtwork (actor: lookups, artists.json, loop files)
+  Spotify/           capa Spotify de mus (fork personal): SpotifyAuth (OAuth PKCE, tokens en Keychain con
+                     respaldo en archivo; Client ID del usuario, redirect koda-spotify://callback), SpotifyAPIClient
+                     (Web API: dispositivos Connect/Alexa, transporte, catalogo, busqueda), SpotifyPlayback
+                     (SpotifyTrack -> Song resolviendo en YouTube Music con puntuacion; DJ oficial local y en dispositivo)
+  SmartCrop/         portadas extendidas de mus: ArtworkHybridV12 (decision Vision por portada) + ArtworkVideo
+                     (composer + clips 1x1/3x4), SmartCropLoader (fachada: genera en segundo plano, nombra art-<hash>_*)
   Discord/           Rich Presence on the Mac: DiscordActivity (card + wire format), DiscordIPCConnection (socket), DiscordPresence (when to show)
   Video/             YouTube itself on the WEB client: VideoModels (Video, ChannelRef, WatchPage, ChannelPage, ChannelAbout, VideoComment, VideoStream),
                      VideoPages (parsers: videoRenderer + lockupViewModel + playlistVideoRenderer (Watch Later) rows, each page's own continuation; likes, subscription
@@ -46,7 +52,8 @@ Koda/                the app target
                      Route (every pushable page), RootView (iPhone tabs), MacShell (Platform.isMac, MacPlayerBar, menu bar KodaCommands),
                      Snapshot (on-disk JSON of pages for cold launch)
   Screens/           iPhone screens (+ Mac bodies of shared ones): Home (HomeModel), Search (SearchModel), Album, Artist, Playlist, Settings…,
-                     AudioSettingsViews (Equalizer, Audio Quality pages), LibrarySearchView (Your Library results, both platforms)
+                     AudioSettingsViews (Equalizer, Audio Quality pages), LibrarySearchView (Your Library results, both platforms),
+                     SpotifyView (cuenta, DJ, dispositivos, catalogo y busqueda de Spotify; detalle de playlist con descarga agrupada)
   Mac/               Mac-only: MacRootView (sidebar, sections, Up Next glance), MacHomeView, MacBrowseSearch, MacComponents, MacSettingsView,
                      MacVideoWindow (full-screen video window), MacSidePanel (lyrics / Up Next inspector)
   Video/             VideoPlayback (the one AVPlayer: resume, autoplay, boost, mini player state), VideoPlayerView (controls + gestures),
@@ -56,7 +63,8 @@ Koda/                the app target
                      VideoComponents (thumbnail with progress bar, card, row, VideoMenuItems), RichTextViews (`RichText.attributed`, `.richLinks`),
                      VideoBrowseViews (ExploreTopic + ExploreView, VideoPlaylistView for WL/LL, SubscribedChannelsView)
   Onboarding/        OnboardingView (welcome → account → taste), TasteModel, TasteSetupViews (artists grid, genre chips, deck), TastePreview
-  Player/            NowPlayingView (+ TransportControls), MiniPlayer (PlayPauseButton), QueuePanel, lyrics views, SleepTimer
+  Player/            NowPlayingView (+ TransportControls), MiniPlayer (PlayPauseButton), QueuePanel, lyrics views, SleepTimer,
+                     SmartCropFallback (sin loop de Apple: clip Smart Crop para la portada y la Lock Screen)
   Components/        SongRow, Cards (ItemCard, CollectionMenuItems, CollectionPreview), ShelfView, Loading (LoadState, AsyncContent, placeholders), SongActions (SongMenuItems),
                      MotionLoop (any Apple loop over a still; AppModel.appleArtist),
                      SongSelection (SongSelectionBar: multi-select, iPhone)

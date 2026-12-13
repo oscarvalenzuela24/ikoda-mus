@@ -69,6 +69,14 @@ struct AnimatedCover: View {
               let file = await app.motionArtwork.loop(covers, shape: shape, pixels: AnimatedCover.pixels,
                                                        allowsCellular: setting.allowsCellular),
               !Task.isCancelled else {
+            // Sin loop de Apple: Smart Crop (mus) genera el clip desde la portada.
+            #if os(iOS)
+            if app.settings.smartArtworkEnabled, song.artwork != nil, !Task.isCancelled,
+               let file = await SmartCropFallback.clipFile(for: song, shape: shape) {
+                show(Loop(album: song.album?.id ?? "smartcrop:\(file.lastPathComponent)", file: file))
+                return
+            }
+            #endif
             if !Task.isCancelled { show(nil) }
             return
         }
@@ -256,14 +264,22 @@ extension LoopingVideo: UIViewRepresentable {
 enum LockScreenAnimatedArt {
     static func artwork(for song: Song, app: AppModel) async -> [String: MPMediaItemAnimatedArtwork] {
         let setting = app.settings.animatedArt
-        guard setting != .off,
-              let covers = await app.motionArtwork.covers(for: song, allowsCellular: setting.allowsCellular) else { return [:] }
-        var out: [String: MPMediaItemAnimatedArtwork] = [:]
-        out[MPNowPlayingInfoProperty1x1AnimatedArtwork] = make(covers, shape: .square, motion: app.motionArtwork, allowsCellular: setting.allowsCellular)
-        if covers.masters[.tall] != nil {
-            out[MPNowPlayingInfoProperty3x4AnimatedArtwork] = make(covers, shape: .tall, motion: app.motionArtwork, allowsCellular: setting.allowsCellular)
+        guard setting != .off else { return [:] }
+        if let covers = await app.motionArtwork.covers(for: song, allowsCellular: setting.allowsCellular) {
+            var out: [String: MPMediaItemAnimatedArtwork] = [:]
+            out[MPNowPlayingInfoProperty1x1AnimatedArtwork] = make(covers, shape: .square, motion: app.motionArtwork, allowsCellular: setting.allowsCellular)
+            if covers.masters[.tall] != nil {
+                out[MPNowPlayingInfoProperty3x4AnimatedArtwork] = make(covers, shape: .tall, motion: app.motionArtwork, allowsCellular: setting.allowsCellular)
+            }
+            return out
         }
-        return out
+        // Sin loop de Apple: Smart Crop (mus) lo genera desde la portada estatica.
+        #if os(iOS)
+        if app.settings.smartArtworkEnabled, song.artwork != nil {
+            return await SmartCropFallback.lockArtwork(for: song)
+        }
+        #endif
+        return [:]
     }
 
     /// The system calls both handlers on its own queues, so they are made outside the main actor.
