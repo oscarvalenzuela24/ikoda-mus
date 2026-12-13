@@ -40,6 +40,9 @@ struct KodaApp: App {
             #endif
         }
         .onChange(of: scenePhase) { _, phase in
+            #if os(iOS)
+            SmartCropLoader.setBackgrounded(phase != .active)
+            #endif
             // The queue and position survive the app being closed from the switcher.
             if phase != .active { model.saveState() }
             if phase == .active {

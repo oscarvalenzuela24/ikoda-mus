@@ -23,21 +23,37 @@ private struct SpotifyTokenResponse: Decodable {
     let expires_in: Double?
 }
 
+private struct SpotifyTokenErrorBody: Decodable {
+    let error: String?
+    let error_description: String?
+}
+
+/// Sesiones de autenticacion vivas y sus contextos de presentacion, por identidad.
 private final class SpotifySessionBox: @unchecked Sendable {
     private let lock = NSLock()
-    private var sessions: [ASWebAuthenticationSession] = []
-    private var contexts: [AnyObject] = []
+    private var contexts: [ObjectIdentifier: AnyObject] = [:]
+    private var sessions: [ObjectIdentifier: ASWebAuthenticationSession] = [:]
 
     func add(_ session: ASWebAuthenticationSession, context: AnyObject) {
         lock.lock(); defer { lock.unlock() }
-        sessions.append(session)
-        contexts.append(context)
+        let key = ObjectIdentifier(session)
+        sessions[key] = session
+        contexts[key] = context
     }
 
     func remove(_ session: ASWebAuthenticationSession) {
         lock.lock(); defer { lock.unlock() }
-        sessions.removeAll { $0 === session }
-        if contexts.count == sessions.count + 1 { contexts.removeLast() }
+        let key = ObjectIdentifier(session)
+        sessions.removeValue(forKey: key)
+        contexts.removeValue(forKey: key)
+    }
+
+    /// Cancela las sesiones en curso (cancelacion de la tarea que espera el codigo).
+    func cancelAll() {
+        lock.lock()
+        let live = Array(sessions.values)
+        lock.unlock()
+        live.forEach { $0.cancel() }
     }
 }
 
@@ -56,8 +72,8 @@ private final class SpotifyPresentationContext: NSObject, ASWebAuthenticationPre
 }
 
 /// Spotify OAuth (PKCE, sin client secret): el token se guarda rotando el
-/// refresh en Keychain (con archivo stand-in si la firma sin group lo niega,
-/// como AccountKeychain). El Client ID lo pone el usuario en Ajustes (su
+/// refresh en Keychain (con archivo stand-in endurecido solo si no hay
+/// Keychain, como AccountKeychain). El Client ID lo pone el usuario (su
 /// propia app de Spotify; redirect `koda-spotify://callback`).
 @MainActor
 @Observable
@@ -66,12 +82,26 @@ public final class SpotifyAuth {
     public private(set) var accountName = ""
 
     public var clientId: String = UserDefaults.standard.string(forKey: Keys.clientId) ?? "" {
-        didSet { UserDefaults.standard.set(clientId, forKey: Keys.clientId) }
+        didSet {
+            let trimmed = clientId.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed != clientId { clientId = trimmed; return }
+            UserDefaults.standard.set(clientId, forKey: Keys.clientId)
+        }
     }
+
+    /// True mientras hay un login en curso: la UI deshabilita el boton y
+    /// `connect()` no admite una segunda sesion encima.
+    public private(set) var isConnecting = false
 
     private var tokens: SpotifyTokens?
     private let directory: URL
     nonisolated(unsafe) private static let box = SpotifySessionBox()
+
+    /// Un solo refresco en vuelo para todos los que pidan token a la vez.
+    @ObservationIgnored private var refreshInFlight: Task<String, Error>?
+    /// Generacion de la sesion: desconectar (o conectar de nuevo) invalida lo
+    /// que este en vuelo, para que nada resucite la cuenta tras desconectar.
+    @ObservationIgnored private var authGeneration = 0
 
     private enum Keys {
         static let clientId = "koda.spotify.clientId"
@@ -80,6 +110,10 @@ public final class SpotifyAuth {
     public static let redirectURI = "koda-spotify://callback"
     public static let scopes = "streaming user-read-email user-read-private user-read-playback-state user-modify-playback-state user-read-currently-playing user-library-read user-library-modify playlist-read-private playlist-read-collaborative user-read-recently-played"
 
+    /// Solo no reservados sin codificar: `&`/`=`/`+` dentro de un valor no
+    /// pueden romper el formulario ni la consulta.
+    static let strictAllowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+
     public init(directory: URL? = nil) {
         self.directory = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         self.tokens = Self.loadTokens(service: Self.service, fallback: fallbackFile)
@@ -87,40 +121,65 @@ public final class SpotifyAuth {
     }
 
     public func connect() async throws {
+        guard !isConnecting else { throw SpotifyError.cancelled }
+        let clientId = self.clientId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clientId.isEmpty else { throw SpotifyError.missingClientId }
+        isConnecting = true
+        defer { isConnecting = false }
+        authGeneration += 1
+        let generation = authGeneration
+
         let verifier = Self.randomString(64)
         let challenge = Self.pkceChallenge(verifier)
+        let state = Self.randomString(32)
         var comps = URLComponents(string: "https://accounts.spotify.com/authorize")!
         comps.queryItems = [
             URLQueryItem(name: "client_id", value: clientId),
             URLQueryItem(name: "response_type", value: "code"),
             URLQueryItem(name: "redirect_uri", value: Self.redirectURI),
             URLQueryItem(name: "scope", value: Self.scopes),
+            URLQueryItem(name: "state", value: state),
             URLQueryItem(name: "code_challenge", value: challenge),
             URLQueryItem(name: "code_challenge_method", value: "S256"),
         ]
         guard let url = comps.url else { throw SpotifyError.noCode }
         let context = SpotifyPresentationContext()
-        let code: String = try await withCheckedThrowingContinuation { cont in
-            var session: ASWebAuthenticationSession?
-            let s = ASWebAuthenticationSession(url: url, callbackURLScheme: "koda-spotify") { callbackURL, error in
-                if let s = session { Self.box.remove(s) }
-                if let error {
-                    cont.resume(throwing: (error as NSError).code == ASWebAuthenticationSessionError.canceledLogin.rawValue ? SpotifyError.cancelled : error)
-                    return
+        let code: String = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<String, Error>) in
+                var session: ASWebAuthenticationSession?
+                let s = ASWebAuthenticationSession(url: url, callbackURLScheme: "koda-spotify") { callbackURL, error in
+                    if let s = session { Self.box.remove(s) }
+                    if let error {
+                        cont.resume(throwing: (error as NSError).code == ASWebAuthenticationSessionError.canceledLogin.rawValue ? SpotifyError.cancelled : error)
+                        return
+                    }
+                    guard let callbackURL,
+                          let items = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false)?.queryItems else {
+                        cont.resume(throwing: SpotifyError.noCode)
+                        return
+                    }
+                    if let denied = items.first(where: { $0.name == "error" })?.value {
+                        cont.resume(throwing: SpotifyError.http(400, "Spotify devolvio: \(denied)"))
+                        return
+                    }
+                    guard items.first(where: { $0.name == "state" })?.value == state,
+                          let code = items.first(where: { $0.name == "code" })?.value else {
+                        cont.resume(throwing: SpotifyError.noCode)
+                        return
+                    }
+                    cont.resume(returning: code)
                 }
-                guard let callbackURL,
-                      let code = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "code" })?.value else {
-                    cont.resume(throwing: SpotifyError.noCode)
-                    return
+                session = s
+                s.presentationContextProvider = context
+                s.prefersEphemeralWebBrowserSession = false
+                Self.box.add(s, context: context)
+                if !s.start() {
+                    Self.box.remove(s)
+                    cont.resume(throwing: SpotifyError.cancelled)
                 }
-                cont.resume(returning: code)
             }
-            session = s
-            s.presentationContextProvider = context
-            s.prefersEphemeralWebBrowserSession = false
-            Self.box.add(s, context: context)
-            _ = s.start()
+        } onCancel: {
+            Self.box.cancelAll()
         }
         let resp = try await tokenRequest([
             "grant_type": "authorization_code",
@@ -129,7 +188,11 @@ public final class SpotifyAuth {
             "client_id": clientId,
             "code_verifier": verifier,
         ])
-        let newTokens = SpotifyTokens(access: resp.access_token, refresh: resp.refresh_token ?? "", expiresAt: Date().addingTimeInterval(resp.expires_in ?? 3600))
+        guard let refresh = resp.refresh_token, !refresh.isEmpty else {
+            throw SpotifyError.http(200, "Spotify no devolvio refresh token")
+        }
+        let newTokens = SpotifyTokens(access: resp.access_token, refresh: refresh, expiresAt: Date().addingTimeInterval(resp.expires_in ?? 3600))
+        guard generation == authGeneration else { throw SpotifyError.cancelled }
         tokens = newTokens
         saveTokens(newTokens)
         isConnected = true
@@ -137,26 +200,54 @@ public final class SpotifyAuth {
     }
 
     public func disconnect() {
+        authGeneration += 1
         tokens = nil
         Self.deleteTokens(service: Self.service, fallback: fallbackFile)
         isConnected = false
         accountName = ""
     }
 
-    public func accessToken() async throws -> String {
-        guard var t = tokens else { throw SpotifyError.notConnected }
-        if Date() < t.expiresAt.addingTimeInterval(-60) { return t.access }
-        let resp = try await tokenRequest([
-            "grant_type": "refresh_token",
-            "refresh_token": t.refresh,
-            "client_id": clientId,
-        ])
-        t.access = resp.access_token
-        t.expiresAt = Date().addingTimeInterval(resp.expires_in ?? 3600)
-        if let r = resp.refresh_token, !r.isEmpty { t.refresh = r }
-        tokens = t
-        saveTokens(t)
-        return t.access
+    /// Token de acceso vigente. Con `forceRefresh` se pide uno nuevo aunque
+    /// el local parezca fresco (lo usa la API tras un 401).
+    public func accessToken(forceRefresh: Bool = false) async throws -> String {
+        guard let current = tokens else { throw SpotifyError.notConnected }
+        if !forceRefresh, Date() < current.expiresAt.addingTimeInterval(-60) {
+            return current.access
+        }
+        if let inFlight = refreshInFlight {
+            return try await inFlight.value
+        }
+        let generation = authGeneration
+        let refreshTokenValue = current.refresh
+        let clientId = self.clientId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let task = Task<String, Error> {
+            let resp = try await self.tokenRequest([
+                "grant_type": "refresh_token",
+                "refresh_token": refreshTokenValue,
+                "client_id": clientId,
+            ])
+            guard self.authGeneration == generation else { throw SpotifyError.notConnected }
+            var updated = self.tokens ?? current
+            updated.access = resp.access_token
+            updated.expiresAt = Date().addingTimeInterval(resp.expires_in ?? 3600)
+            if let rotated = resp.refresh_token, !rotated.isEmpty { updated.refresh = rotated }
+            self.tokens = updated
+            self.saveTokens(updated)
+            return updated.access
+        }
+        refreshInFlight = task
+        do {
+            let value = try await task.value
+            refreshInFlight = nil
+            return value
+        } catch {
+            refreshInFlight = nil
+            // Refresh muerto (invalid_grant): la cuenta ya no vale, a desconectar.
+            if case .http(_, let detail)? = error as? SpotifyError, detail.contains("invalid_grant") {
+                disconnect()
+            }
+            throw error
+        }
     }
 
     public func refreshProfile() async {
@@ -173,12 +264,20 @@ public final class SpotifyAuth {
         var req = URLRequest(url: URL(string: "https://accounts.spotify.com/api/token")!)
         req.httpMethod = "POST"
         req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        let body = form.map { "\($0.key)=\($0.value.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? $0.value)" }
+        let body = form.map { "\($0.key)=\($0.value.addingPercentEncoding(withAllowedCharacters: Self.strictAllowed) ?? $0.value)" }
             .joined(separator: "&")
         req.httpBody = Data(body.utf8)
         let (data, resp) = try await URLSession.shared.data(for: req)
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-        guard (200..<300).contains(code) else { throw SpotifyError.http(code, "token") }
+        guard (200..<300).contains(code) else {
+            // El cuerpo dice por que (invalid_grant, invalid_client...): se enseña tal cual.
+            var detail = "token"
+            if let body = try? JSONDecoder().decode(SpotifyTokenErrorBody.self, from: data) {
+                detail = [body.error_description, body.error].compactMap { $0 }.joined(separator: ": ")
+                if detail.isEmpty { detail = "token" }
+            }
+            throw SpotifyError.http(code, detail)
+        }
         return try JSONDecoder().decode(SpotifyTokenResponse.self, from: data)
     }
 
@@ -208,13 +307,28 @@ public final class SpotifyAuth {
                 return
             }
         }
+        // Bloqueado, no ausente: el item guardado sigue valiendo y el proximo
+        // refresco lo reintentara. Solo un build sin Keychain usa el archivo
+        // (mismo criterio que AccountKeychain de Koda).
+        guard status == errSecItemNotFound || status == errSecMissingEntitlement else { return }
         #endif
-        try? data.write(to: fallbackFile, options: .atomic)
+        writeFallback(data)
+    }
+
+    private func writeFallback(_ data: Data) {
+        let url = fallbackFile
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        var copy = url
+        try? copy.setResourceValues(values)
     }
 
     private static func loadTokens(service: String, fallback: URL) -> SpotifyTokens? {
         #if canImport(Security)
-        var query: [String: Any] = [
+        let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: "tokens",
@@ -227,8 +341,6 @@ public final class SpotifyAuth {
            let t = try? JSONDecoder().decode(SpotifyTokens.self, from: data) {
             return t
         }
-        query.removeValue(forKey: kSecReturnData as String)
-        _ = query
         #endif
         guard let data = try? Data(contentsOf: fallback) else { return nil }
         return try? JSONDecoder().decode(SpotifyTokens.self, from: data)

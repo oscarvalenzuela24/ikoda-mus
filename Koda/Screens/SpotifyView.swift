@@ -4,21 +4,23 @@ import SwiftUI
 /// El catalogo de Spotify dentro de Koda (lo bueno de mus): cuenta, dispositivos
 /// del ecosistema (Connect/Alexa), el DJ de Spotify y las playlists propias.
 /// El audio suena por el motor de YouTube de Koda; en un dispositivo externo
-/// manda directamente la Web API de Spotify.
+/// manda directamente la Web API de Spotify. El Home lee el mismo catalogo
+/// compartido (SpotifyCatalogue en AppModel): playlists, Me gusta y reciente
+/// viven alli junto al resto de Koda, no solo en esta pestana.
 struct SpotifyView: View {
     @Environment(AppModel.self) private var app
     @Environment(Player.self) private var player
-    @State private var playlists: [SpotifyPlaylist] = []
     @State private var devices: [SpotifyDevice] = []
-    @State private var liked: [SpotifyTrack] = []
     @State private var query = ""
     @State private var results: [SpotifyTrack] = []
+    @State private var searchGeneration = 0
     @State private var isLoading = false
     @State private var message: String?
 
     private var auth: SpotifyAuth { app.spotifyAuth }
     private var api: SpotifyAPIClient { app.spotifyAPI }
     private var playback: SpotifyPlayback { app.spotifyPlayback }
+    private var catalogue: SpotifyCatalogue { app.spotifyCatalogue }
 
     var body: some View {
         List {
@@ -33,7 +35,7 @@ struct SpotifyView: View {
         }
         .navigationTitle("Spotify")
         .task { await load() }
-        .refreshable { await load() }
+        .refreshable { await load(force: true) }
     }
 
     private var connectSection: some View {
@@ -48,13 +50,17 @@ struct SpotifyView: View {
                         try await auth.connect()
                         await load()
                     } catch {
-                        message = "No se pudo conectar: \(error.localizedDescription)"
+                        message = error.localizedDescription
                     }
                 }
             } label: {
-                Label("Conectar Spotify", systemImage: "waveform.circle")
+                if auth.isConnecting {
+                    Label("Conectando…", systemImage: "hourglass")
+                } else {
+                    Label("Conectar Spotify", systemImage: "waveform.circle")
+                }
             }
-            .disabled(auth.clientId.isEmpty)
+            .disabled(auth.isConnecting || auth.clientId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         } header: {
             Text("Tu cuenta")
         } footer: {
@@ -71,7 +77,7 @@ struct SpotifyView: View {
             }
             Button(role: .destructive) {
                 auth.disconnect()
-                playlists = []; devices = []; liked = []
+                devices = []
             } label: {
                 Label("Desconectar", systemImage: "xmark.circle")
             }
@@ -95,12 +101,12 @@ struct SpotifyView: View {
         } header: {
             Text("DJ")
         } footer: {
-            Text(isLoading ? "Trabajando…" : "La sesion oficial del DJ de Spotify, sonando en el motor de Koda o en el dispositivo elegido. Nunca suena YouTube en el DJ de un dispositivo externo: lo lleva Spotify.")
+            Text(isLoading ? "Trabajando…" : "La sesion oficial del DJ de Spotify, sonando en el motor de Koda o en el dispositivo elegido.")
         }
 
         Section {
             if devices.isEmpty {
-                Text("Sin dispositivos activos").foregroundStyle(.secondary)
+                Text(isLoading ? "Buscando dispositivos…" : "Sin dispositivos activos").foregroundStyle(.secondary)
             }
             ForEach(devices) { device in
                 Button {
@@ -121,19 +127,17 @@ struct SpotifyView: View {
 
         Section {
             NavigationLink {
-                SpotifyTrackListView(title: "Me gusta", tracks: liked, playback: playback, player: player)
+                SpotifyTrackListView(title: "Me gusta", tracks: catalogue.liked, playback: playback, player: player)
             } label: {
-                Label("Me gusta (\(liked.count))", systemImage: "heart.fill")
+                Label("Me gusta (\(catalogue.liked.count))", systemImage: "heart.fill")
             }
-            ForEach(playlists) { playlist in
-                NavigationLink {
-                    SpotifyPlaylistDetailView(playlist: playlist)
-                } label: {
+            ForEach(catalogue.playlists) { playlist in
+                NavigationLink(value: Route.spotifyPlaylist(playlist)) {
                     Label(playlist.name, systemImage: "music.note.list")
                 }
             }
-            if playlists.isEmpty && !isLoading {
-                Text("Sin playlists cargadas").foregroundStyle(.secondary)
+            if catalogue.playlists.isEmpty {
+                Text(catalogue.isLoaded ? "Sin playlists" : "Cargando tu catalogo…").foregroundStyle(.secondary)
             }
         } header: {
             Text("Tu catalogo")
@@ -147,7 +151,7 @@ struct SpotifyView: View {
                 Button("Buscar") { Task { await search() } }
                     .disabled(query.isEmpty)
             }
-            ForEach(results) { track in
+            ForEach(Array(results.enumerated()), id: \.offset) { _, track in
                 Button {
                     Task { await playOne(track) }
                 } label: {
@@ -160,18 +164,34 @@ struct SpotifyView: View {
         }
     }
 
-    private func load() async {
+    private func load(force: Bool = false) async {
         guard auth.isConnected else { return }
         isLoading = true
         defer { isLoading = false }
-        if let loaded = try? await api.myPlaylists() { playlists = loaded }
-        if let loaded = try? await api.devices() { devices = loaded }
-        if let loaded = try? await api.likedTracks() { liked = loaded }
+        do {
+            devices = try await api.devices()
+        } catch {
+            message = error.localizedDescription
+        }
+        await catalogue.refresh(force: force)
+        if let errorText = catalogue.lastError, message == nil {
+            message = errorText
+        }
     }
 
     private func search() async {
         guard auth.isConnected, !query.isEmpty else { return }
-        results = (try? await api.searchTracks(query)) ?? []
+        searchGeneration += 1
+        let generation = searchGeneration
+        do {
+            let found = try await api.searchTracks(query)
+            guard generation == searchGeneration else { return }
+            results = found
+        } catch {
+            guard generation == searchGeneration else { return }
+            results = []
+            message = error.localizedDescription
+        }
     }
 
     private func playOne(_ track: SpotifyTrack) async {
@@ -186,10 +206,10 @@ struct SpotifyView: View {
     private func playDJHere() async {
         message = "Arrancando la sesion del DJ…"
         do {
-            let count = try await playback.playDJ(player: player)
-            message = "DJ de Spotify sonando (\(count) canciones)."
+            try await playback.playDJ(player: player)
+            message = "DJ de Spotify sonando."
         } catch {
-            message = "El DJ no arranco: \(error.localizedDescription)"
+            message = error.localizedDescription
         }
     }
 
@@ -198,22 +218,17 @@ struct SpotifyView: View {
             try await playback.playDJ(onDevice: device.id)
             message = "DJ de Spotify en \(device.name)."
         } catch {
-            message = "No se pudo iniciar el DJ en \(device.name): \(error.localizedDescription)"
+            message = error.localizedDescription
         }
     }
 
     private func transferOrTrack(_ device: SpotifyDevice) async {
         do {
-            if device.isActive {
-                try await playback.transfer(to: device.id)
-                message = "La sesion sigue en \(device.name)."
-            } else {
-                try await playback.transfer(to: device.id)
-                message = "Pasado a \(device.name). Pulsa Play ahi o aqui para seguir."
-                await load()
-            }
+            try await playback.transfer(to: device.id)
+            message = device.isActive ? "La sesion sigue en \(device.name)." : "Pasado a \(device.name)."
+            await load()
         } catch {
-            message = "No se pudo pasar a \(device.name): \(error.localizedDescription)"
+            message = error.localizedDescription
         }
     }
 }
@@ -223,17 +238,7 @@ private struct SpotifyTrackRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            if let url = track.artworkURL {
-                AsyncImage(url: url) { phase in
-                    if let image = phase.image {
-                        image.resizable().scaledToFill()
-                    } else {
-                        Color.gray.opacity(0.25)
-                    }
-                }
-                .frame(width: 44, height: 44)
-                .clipShape(RoundedRectangle(cornerRadius: 6))
-            }
+            ArtworkView(artwork: track.artwork, size: 44, cornerRadius: 6)
             VStack(alignment: .leading, spacing: 2) {
                 Text(track.title).lineLimit(1)
                 Text(track.artistLine).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -244,6 +249,8 @@ private struct SpotifyTrackRow: View {
             }
         }
         .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(track.title), \(track.artistLine)")
     }
 
     static func format(_ seconds: TimeInterval) -> String {
@@ -263,7 +270,7 @@ struct SpotifyTrackListView: View {
 
     var body: some View {
         List {
-            ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
+            ForEach(Array(tracks.enumerated()), id: \.offset) { index, track in
                 Button {
                     Task {
                         message = "Resolviendo…"
@@ -274,6 +281,9 @@ struct SpotifyTrackListView: View {
                     SpotifyTrackRow(track: track)
                 }
                 .buttonStyle(.plain)
+            }
+            if tracks.isEmpty {
+                Text("Nada por aqui todavia.").foregroundStyle(.secondary)
             }
             if let message {
                 Text(message).font(.footnote).foregroundStyle(.secondary)
@@ -293,6 +303,7 @@ struct SpotifyPlaylistDetailView: View {
     @State private var devices: [SpotifyDevice] = []
     @State private var message: String?
     @State private var isWorking = false
+    @State private var loadError: String?
 
     var body: some View {
         List {
@@ -323,7 +334,7 @@ struct SpotifyPlaylistDetailView: View {
             }
 
             Section {
-                ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
+                ForEach(Array(tracks.enumerated()), id: \.offset) { index, track in
                     Button {
                         Task { await playHere(from: index) }
                     } label: {
@@ -333,7 +344,7 @@ struct SpotifyPlaylistDetailView: View {
                     .disabled(isWorking)
                 }
                 if tracks.isEmpty && !isWorking {
-                    Text("Cargando pistas…").foregroundStyle(.secondary)
+                    Text(loadError ?? "Sin pistas en esta playlist.").foregroundStyle(.secondary)
                 }
             }
         }
@@ -344,7 +355,11 @@ struct SpotifyPlaylistDetailView: View {
     private func load() async {
         isWorking = true
         defer { isWorking = false }
-        tracks = (try? await app.spotifyAPI.playlistTracks(id: playlist.id)) ?? []
+        do {
+            tracks = try await app.spotifyAPI.playlistTracks(id: playlist.id)
+        } catch {
+            loadError = error.localizedDescription
+        }
         devices = (try? await app.spotifyAPI.devices()) ?? []
     }
 
@@ -361,7 +376,7 @@ struct SpotifyPlaylistDetailView: View {
             try await app.spotifyPlayback.playPlaylistOnDevice(playlist, deviceId: device.id)
             message = "Sonando en \(device.name)."
         } catch {
-            message = "No se pudo reproducir en \(device.name): \(error.localizedDescription)"
+            message = error.localizedDescription
         }
     }
 
@@ -379,28 +394,138 @@ struct SpotifyPlaylistDetailView: View {
     }
 }
 
-/// Tus playlists de Spotify en el Home de Koda: la misma estanteria y las
-/// mismas tarjetas que el resto de Home; solo aparece conectado y con listas.
-struct SpotifyPlaylistsShelf: View {
+// MARK: - Home: Spotify junto al resto de Koda
+
+/// Tarjeta del DJ de Spotify en el Home, como un elemento mas de Koda:
+/// un toque y suena la sesion oficial en el motor de la app.
+struct SpotifyDJCard: View {
     @Environment(AppModel.self) private var app
-    @State private var playlists: [SpotifyPlaylist] = []
+    @Environment(Player.self) private var player
+    @State private var note: String?
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                Task {
+                    note = "Arrancando…"
+                    do {
+                        try await app.spotifyPlayback.playDJ(player: player)
+                        note = "DJ de Spotify sonando."
+                    } catch {
+                        note = error.localizedDescription
+                    }
+                }
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "mic.circle.fill")
+                        .font(.largeTitle)
+                        .foregroundStyle(.orange)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("DJ de Spotify").font(.headline)
+                        Text("Tu sesion con DJ, aqui en Koda").font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "play.circle.fill").font(.title2).foregroundStyle(.tint)
+                }
+                .padding(14)
+                .background(Color.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            if let note {
+                Text(note).font(.footnote).foregroundStyle(.secondary)
+                    .padding(.horizontal, 4)
+            }
+        }
+        .padding(.horizontal, 20)
+    }
+}
+
+/// Tus playlists de Spotify en el Home de Koda, con hueco reservado mientras
+/// carga (sin saltos de layout). Lee el catalogo compartido de AppModel.
+struct SpotifyPlaylistsShelf: View {
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        let catalogue = app.spotifyCatalogue
         Group {
-            if !playlists.isEmpty {
+            if !catalogue.playlists.isEmpty {
                 ShelfView(title: "Tus playlists de Spotify", strapline: "Spotify Premium") {
-                    ForEach(playlists) { playlist in
-                        NavigationLink {
-                            SpotifyPlaylistDetailView(playlist: playlist)
-                        } label: {
+                    ForEach(catalogue.playlists) { playlist in
+                        NavigationLink(value: Route.spotifyPlaylist(playlist)) {
                             CoverCard(artwork: playlist.artwork, title: playlist.name,
-                                      subtitle: playlist.detail ?? "", width: 140)
+                                      subtitle: subtitle(of: playlist), width: 140,
+                                      zoom: .spotifyPlaylist(playlist))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            } else if !catalogue.isLoaded {
+                ShelfView(title: "Tus playlists de Spotify") {
+                    ForEach(0..<4, id: \.self) { _ in
+                        CoverCard(artwork: nil, title: "Playlist", subtitle: "", width: 140)
+                    }
+                }
+                .loadingPlaceholder()
+            }
+        }
+        .task { await catalogue.refresh() }
+    }
+
+    private func subtitle(of playlist: SpotifyPlaylist) -> String? {
+        var parts: [String] = []
+        if let count = playlist.trackCount, count > 0 { parts.append("\(count) canciones") }
+        if let detail = playlist.detail, !detail.isEmpty { parts.append(detail) }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+}
+
+/// Tus canciones favoritas de Spotify en el Home: tocar una suena aqui con
+/// el resto de Me gusta en cola, resolviendo en YouTube Music.
+struct SpotifyLikedShelf: View {
+    @Environment(AppModel.self) private var app
+    @Environment(Player.self) private var player
+
+    var body: some View {
+        let liked = app.spotifyCatalogue.liked
+        Group {
+            if !liked.isEmpty {
+                ShelfView(title: "Me gusta de Spotify", strapline: "\(liked.count) canciones") {
+                    ForEach(Array(liked.enumerated()), id: \.offset) { index, track in
+                        Button {
+                            Task { _ = await app.spotifyPlayback.playTracks(liked, player: player, startIndex: index) }
+                        } label: {
+                            CoverCard(artwork: track.artwork, title: track.title, subtitle: track.artistLine, width: 140)
                         }
                         .buttonStyle(.plain)
                     }
                 }
             }
         }
-        .task { playlists = (try? await app.spotifyAPI.myPlaylists()) ?? [] }
+        .task { await app.spotifyCatalogue.refresh() }
+    }
+}
+
+/// Lo escuchado ultimamente en Spotify (tambien en Alexa/Connect), en el Home.
+struct SpotifyRecentShelf: View {
+    @Environment(AppModel.self) private var app
+    @Environment(Player.self) private var player
+
+    var body: some View {
+        let recent = app.spotifyCatalogue.recent
+        Group {
+            if !recent.isEmpty {
+                ShelfView(title: "Escuchado en Spotify") {
+                    ForEach(Array(recent.enumerated()), id: \.offset) { index, track in
+                        Button {
+                            Task { _ = await app.spotifyPlayback.playTracks(recent, player: player, startIndex: index) }
+                        } label: {
+                            CoverCard(artwork: track.artwork, title: track.title, subtitle: track.artistLine, width: 140)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .task { await app.spotifyCatalogue.refresh() }
     }
 }

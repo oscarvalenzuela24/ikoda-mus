@@ -29,6 +29,8 @@ final class AppModel {
     let spotifyAuth: SpotifyAuth
     let spotifyAPI: SpotifyAPIClient
     let spotifyPlayback: SpotifyPlayback
+    /// Catalogo de Spotify compartido por Home y la pestana (una carga, TTL).
+    let spotifyCatalogue: SpotifyCatalogue
     let lastFM: LastFM
     /// The video player, beside the songs' (Koda/Video).
     let videos: VideoPlayback
@@ -135,6 +137,7 @@ final class AppModel {
         let spotifyAPI = SpotifyAPIClient(auth: spotifyAuth)
         self.spotifyAPI = spotifyAPI
         self.spotifyPlayback = SpotifyPlayback(api: spotifyAPI, music: music)
+        self.spotifyCatalogue = SpotifyCatalogue(api: spotifyAPI)
         if spotifyAuth.isConnected {
             Task { await spotifyAuth.refreshProfile() }
         }

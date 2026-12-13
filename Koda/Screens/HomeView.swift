@@ -363,6 +363,9 @@ struct HomeView: View {
         .refreshable {
             await app.music.clearPageCache()
             await load()
+            if app.spotifyAuth.isConnected {
+                await app.spotifyCatalogue.refresh(force: true)
+            }
         }
         // A snapshot from the last launch shows at once; the fresh Home replaces it in place.
         .task { if model.needsRefresh { await load() } }
@@ -390,7 +393,10 @@ struct HomeView: View {
         JumpBackIn()
 
         if app.spotifyAuth.isConnected {
+            SpotifyDJCard()
             SpotifyPlaylistsShelf()
+            SpotifyLikedShelf()
+            SpotifyRecentShelf()
         }
 
         if !content.quickPicks.isEmpty {

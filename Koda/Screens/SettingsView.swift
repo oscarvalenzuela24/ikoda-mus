@@ -130,15 +130,22 @@ struct SettingsView: View {
                     Toggle(isOn: $settings.smartArtworkEnabled) {
                         SettingLabel("Portadas Smart Crop", systemImage: "crop", tint: .orange)
                     }
+                } header: {
+                    Text("Look and Feel")
+                } footer: {
+                    Text("The colours of the playing song's cover drift behind Now Playing. Turned off, they hold still. They always hold still with Reduce Motion on.\n\nAnimated Art (Apple Music loops) is off by default in this edition: cover clips are made on the device from the still cover by Smart Crop, in Now Playing and on the Lock Screen, so every cover can move. Turn Animated Art on to also allow Apple's own loops.")
+                }
+
+                Section {
                     NavigationLink {
                         SpotifyView()
                     } label: {
                         SettingLabel("Spotify (Connect y catalogo)", systemImage: "waveform.circle", tint: .green)
                     }
                 } header: {
-                    Text("Look and Feel")
+                    Text("Spotify")
                 } footer: {
-                    Text("The colours of the playing song's cover drift behind Now Playing. Turned off, they hold still. They always hold still with Reduce Motion on.\n\nAnimated Art plays album covers that move, in Now Playing and on the Lock Screen. Koda finds them by looking up the playing song's title and artist in Apple Music's catalogue. Covers already downloaded play on any network.")
+                    Text("Tu cuenta de Spotify Premium dentro de Koda: catalogo, dispositivos (Connect/Alexa) y DJ. Tus playlists, Me gusta y lo reciente tambien viven en el Home. El token queda en el Keychain de este iPhone.")
                 }
 
                 Section {

@@ -32,6 +32,8 @@ enum Route: Hashable {
     case songList(title: String, subtitle: String?, songs: [Song])
     /// The player, as a page of its own on the Mac, zooming out of the player bar's cover.
     case nowPlaying
+    /// Una playlist del catalogo de Spotify (mus): su detalle resuelve a Koda.
+    case spotifyPlaylist(SpotifyPlaylist)
 
     enum SongSource: Hashable {
         case liked, recent, downloaded
@@ -97,6 +99,7 @@ private struct RouteDestinations: ViewModifier {
         case .subscribedChannels: SubscribedChannelsView()
         case .songList(let title, let subtitle, let songs): SongListView(title: title, subtitle: subtitle, songs: songs)
         case .nowPlaying: NowPlayingPage()
+        case .spotifyPlaylist(let playlist): SpotifyPlaylistDetailView(playlist: playlist)
         }
     }
 }
@@ -105,7 +108,7 @@ extension Route {
     /// Pages that open out of a cover; the rest push as usual.
     var zooms: Bool {
         switch self {
-        case .album, .artist, .playlist, .userPlaylist: true
+        case .album, .artist, .playlist, .userPlaylist, .spotifyPlaylist: true
         default: false
         }
     }

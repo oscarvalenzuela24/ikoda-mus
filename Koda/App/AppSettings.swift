@@ -187,6 +187,7 @@ final class AppSettings {
         static let animatedBackground = "koda.player.animatedBackground"
         static let animatedArt = "koda.player.animatedArt"
         static let smartArtwork = "koda.smartcrop.enabled"
+        static let animatedArtOffMigrated = "koda.player.animatedArt.offByFork"
         static let homeCharts = "koda.home.charts"
         static let homeMix = "koda.home.mix"
         static let videoHoverPreview = "koda.video.hoverPreview"
@@ -221,7 +222,13 @@ final class AppSettings {
         theme = d.string(forKey: Keys.theme).flatMap(Theme.init(rawValue:)) ?? .system
         animatesPlayerBackground = d.object(forKey: Keys.animatedBackground) as? Bool ?? true
         // Wi-Fi only to begin with: a new album's loop is a few megabytes, about a song's worth.
-        animatedArt = d.string(forKey: Keys.animatedArt).flatMap(AnimatedArt.init(rawValue:)) ?? .wifiOnly
+        animatedArt = d.string(forKey: Keys.animatedArt).flatMap(AnimatedArt.init(rawValue:)) ?? .off
+        // Este fork desactiva los loops de Apple por defecto (Smart Crop es el
+        // motor de portadas): migracion unica para instalaciones existentes.
+        if d.object(forKey: Keys.animatedArtOffMigrated) == nil {
+            animatedArt = .off
+            d.set(true, forKey: Keys.animatedArtOffMigrated)
+        }
         smartArtworkEnabled = d.object(forKey: Keys.smartArtwork) as? Bool ?? true
         showsChartsOnHome = d.object(forKey: Keys.homeCharts) as? Bool ?? true
         showsMixOnHome = d.object(forKey: Keys.homeMix) as? Bool ?? true

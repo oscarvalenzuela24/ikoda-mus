@@ -6,8 +6,8 @@ import UIKit
 
 /// Fachada publica del motor Smart Crop de mus para la app: genera los clips
 /// 1x1 y 3x4 (decision automatica por portada, sin selector) desde la imagen
-/// estatica, en segundo plano, y devuelve los ficheros cacheados. Es el
-/// respaldo universal cuando Apple Music no tiene loop animado para el album.
+/// estatica, en segundo plano, y devuelve los ficheros cacheados. En este fork
+/// es el motor primario de portadas animadas (los loops de Apple son opcionales).
 public enum SmartCropLoader {
     /// Clave estable de una URL de portada (misma cancion, mismo fichero).
     public static func hash(for url: URL) -> String {
@@ -15,23 +15,85 @@ public enum SmartCropLoader {
         return digest.map { String(format: "%02x", $0) }.joined().prefix(16).description
     }
 
+    /// Avisa al motor de que la app paso a segundo plano (o volvio): en
+    /// background se usa el render por software y no se genera en GPU.
+    public static func setBackgrounded(_ value: Bool) {
+        #if os(iOS)
+        ArtworkComposer.setBackgrounded(value)
+        #endif
+    }
+
     #if os(iOS)
+    /// Generaciones en vuelo por hash: Now Playing, la pantalla completa y la
+    /// Lock Screen piden lo mismo a la vez y no deben generar tres veces.
+    private actor InFlight {
+        private var tasks: [String: Task<(square: URL?, tall: URL?), Never>] = [:]
+
+        func task(for key: String, create: () -> Task<(square: URL?, tall: URL?), Never>) -> Task<(square: URL?, tall: URL?), Never> {
+            if let existing = tasks[key] { return existing }
+            let task = create()
+            tasks[key] = task
+            return task
+        }
+
+        func remove(_ key: String) {
+            tasks.removeValue(forKey: key)
+        }
+    }
+
+    private static let inFlight = InFlight()
+
     /// Genera (o reutiliza) los clips de una portada ya descargada.
-    /// `makeClips` es sincrono y pesado: corre en un task desacoplado.
+    /// `makeClips` es sincrono y pesado: corre en un task desacoplado,
+    /// compartido entre llamantes simultaneos de la misma portada. Un clip
+    /// marcado provisional (`.nv`: decidido sin Vision completo o en segundo
+    /// plano) no se da por final: se regenera al pedirlo de nuevo.
     public static func makeClips(image: UIImage, hash: String, directory: URL) async -> (square: URL?, tall: URL?) {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let squareURL = directory.appendingPathComponent("art-\(hash)_1x1v3.mp4")
         let tallB = directory.appendingPathComponent("art-\(hash)_3x4v15b.mp4")
         let tallA = directory.appendingPathComponent("art-\(hash)_3x4v15a.mp4")
-        let exists = { (u: URL) in FileManager.default.fileExists(atPath: u.path) }
-        if exists(squareURL) && exists(tallB) {
-            return (squareURL, tallB)
+        let marker = directory.appendingPathComponent("art-\(hash)_3x4v15a.nv")
+        let fm = FileManager.default
+        let exists = { (u: URL) in fm.fileExists(atPath: u.path) }
+        // Final = existe y NO esta marcado provisional. El ambiental final
+        // (_a sin marca) tambien cuenta: no hay que regenerarlo en cada play.
+        let finalTall = !exists(marker) ? (exists(tallB) ? tallB : (exists(tallA) ? tallA : nil)) : nil
+        if exists(squareURL), let finalTall {
+            return (squareURL, finalTall)
         }
-        await Task.detached(priority: .utility) {
-            ArtworkVideoMaker.makeClips(image: image, hash: hash, dir: directory)
-        }.value
-        let tall = exists(tallB) ? tallB : (exists(tallA) ? tallA : nil)
-        return (exists(squareURL) ? squareURL : nil, tall)
+        let task = await inFlight.task(for: hash) {
+            Task.detached(priority: .utility) {
+                ArtworkVideoMaker.makeClips(image: image, hash: hash, dir: directory)
+                let tall = exists(tallB) ? tallB : (exists(tallA) ? tallA : nil)
+                return (exists(squareURL) ? squareURL : nil, tall)
+            }
+        }
+        let result = await task.value
+        await inFlight.remove(hash)
+        prune(directory: directory, maxBytes: 400_000_000)
+        return result
+    }
+
+    /// Borra los clips mas viejos si la cache pasa de `maxBytes` (400 MB).
+    /// Solo ficheros de clips (`art-*`), nunca la tienda de decisiones.
+    private static func prune(directory: URL, maxBytes: Int64) {
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(at: directory,
+                                                      includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey]) else { return }
+        var entries: [(url: URL, size: Int64, modified: Date)] = []
+        var total: Int64 = 0
+        for file in files where file.lastPathComponent.hasPrefix("art-") {
+            let values = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+            let size = Int64(values?.fileSize ?? 0)
+            total += size
+            entries.append((file, size, values?.contentModificationDate ?? .distantPast))
+        }
+        guard total > maxBytes else { return }
+        for entry in entries.sorted(by: { $0.modified < $1.modified }) {
+            if total <= maxBytes { break }
+            do { try fm.removeItem(at: entry.url); total -= entry.size } catch { continue }
+        }
     }
     #endif
 }

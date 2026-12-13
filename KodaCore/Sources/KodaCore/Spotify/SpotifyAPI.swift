@@ -2,9 +2,12 @@ import Foundation
 
 /// Cliente Web API de Spotify sobre la sesion de SpotifyAuth: dispositivos
 /// (Connect/Alexa), transporte, cola, estado y catalogo (playlists, Me gusta,
-/// busqueda). El audio en este equipo NO va por aqui: lo resuelve el motor
-/// de YouTube de Koda (SpotifyPlayback); esto manda las ordenes a los
-/// dispositivos del ecosistema y lee el catalogo.
+/// escuchado reciente, busqueda). El audio en este equipo NO va por aqui: lo
+/// resuelve el motor de YouTube de Koda (SpotifyPlayback); esto manda las
+/// ordenes a los dispositivos del ecosistema y lee el catalogo.
+///
+/// Reintentos: un 401 fuerza un refresco de token y reintenta una vez; un
+/// 429/5xx en un GET reintenta una vez tras 1 s.
 @MainActor
 public final class SpotifyAPIClient {
     public let auth: SpotifyAuth
@@ -13,24 +16,44 @@ public final class SpotifyAPIClient {
         self.auth = auth
     }
 
+    private func encode(_ s: String) -> String {
+        s.addingPercentEncoding(withAllowedCharacters: SpotifyAuth.strictAllowed) ?? s
+    }
+
     private func request(_ path: String, method: String = "GET", body: [String: Any]? = nil) async throws -> [String: Any] {
-        let token = try await auth.accessToken()
-        var req = URLRequest(url: URL(string: "https://api.spotify.com/v1" + path)!)
-        req.httpMethod = method
-        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        if let body {
-            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        guard let url = URL(string: "https://api.spotify.com/v1" + path) else {
+            throw SpotifyError.http(-1, "URL invalida")
         }
-        let (data, resp) = try await URLSession.shared.data(for: req)
-        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-        if code == 204 { return [:] }
-        let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
-        guard (200..<300).contains(code) else {
-            let msg = ((obj["error"] as? [String: Any])?["message"] as? String) ?? "HTTP \(code)"
-            throw SpotifyError.http(code, msg)
+        var forceRefreshed = false
+        var retriedTransient = false
+        while true {
+            let token = try await auth.accessToken(forceRefresh: forceRefreshed)
+            var req = URLRequest(url: url)
+            req.httpMethod = method
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            if let body {
+                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                req.httpBody = try JSONSerialization.data(withJSONObject: body)
+            }
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            if code == 401, !forceRefreshed {
+                forceRefreshed = true
+                continue
+            }
+            if (code == 429 || code >= 500), method == "GET", !retriedTransient {
+                retriedTransient = true
+                try? await Task.sleep(for: .seconds(1))
+                continue
+            }
+            if code == 204 { return [:] }
+            let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+            guard (200..<300).contains(code) else {
+                let msg = ((obj["error"] as? [String: Any])?[\"message\"] as? String) ?? "HTTP \(code)"
+                throw SpotifyError.http(code, msg)
+            }
+            return obj
         }
-        return obj
     }
 
     // MARK: Dispositivos y transporte
@@ -85,7 +108,7 @@ public final class SpotifyAPIClient {
     }
 
     public func addToQueue(deviceId: String?, uri: String) async throws {
-        var path = "/me/player/queue?uri=" + (uri.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? uri)
+        var path = "/me/player/queue?uri=" + encode(uri)
         path += queryDevice(deviceId, prefix: "&")
         _ = try await request(path, method: "POST")
     }
@@ -108,17 +131,24 @@ public final class SpotifyAPIClient {
 
     // MARK: Catalogo
 
-    public func myPlaylists() async throws -> [SpotifyPlaylist] {
-        let obj = try await request("/me/playlists?limit=50")
-        let items = (obj["items"] as? [[String: Any]]) ?? []
-        return items.compactMap { p in
-            guard let id = p["id"] as? String, let name = p["name"] as? String else { return nil }
-            let images = (p["images"] as? [[String: Any]]) ?? []
-            let owner = ((p["owner"] as? [String: Any])?["display_name"] as? String) ?? ""
-            return SpotifyPlaylist(id: id, name: name, detail: owner.isEmpty ? nil : owner,
-                                   trackCount: ((p["tracks"] as? [String: Any])?["total"] as? Int),
-                                   artworkURL: (images.first?["url"] as? String).flatMap(URL.init(string:)))
+    public func myPlaylists(maxPages: Int = 4) async throws -> [SpotifyPlaylist] {
+        var out: [SpotifyPlaylist] = []
+        var offset = 0
+        for _ in 0..<maxPages {
+            let obj = try await request("/me/playlists?limit=50&offset=\(offset)")
+            let items = (obj["items"] as? [[String: Any]]) ?? []
+            for p in items {
+                guard let id = p["id"] as? String, let name = p["name"] as? String else { continue }
+                let images = (p["images"] as? [[String: Any]]) ?? []
+                let owner = ((p["owner"] as? [String: Any])?["display_name"] as? String) ?? ""
+                out.append(SpotifyPlaylist(id: id, name: name, detail: owner.isEmpty ? nil : owner,
+                                           trackCount: ((p["tracks"] as? [String: Any])?["total"] as? Int),
+                                           artworkURL: (images.first?["url"] as? String).flatMap(URL.init(string:))))
+            }
+            if items.isEmpty || obj["next"] as? String == nil || obj["next"] is NSNull { break }
+            offset += items.count
         }
+        return out
     }
 
     public func likedTracks(maxPages: Int = 4) async throws -> [SpotifyTrack] {
@@ -134,6 +164,13 @@ public final class SpotifyAPIClient {
             offset += items.count
         }
         return tracks
+    }
+
+    /// Lo escuchado ultimamente en Spotify (este equipo y dispositivos externos).
+    public func recentlyPlayed(limit: Int = 24) async throws -> [SpotifyTrack] {
+        let obj = try await request("/me/player/recently-played?limit=\(limit)")
+        let items = (obj["items"] as? [[String: Any]]) ?? []
+        return items.compactMap { Self.parseTrack($0["track"] as? [String: Any]) }
     }
 
     public func playlistTracks(id: String, maxPages: Int = 4) async throws -> [SpotifyTrack] {
@@ -152,8 +189,7 @@ public final class SpotifyAPIClient {
     }
 
     public func searchTracks(_ query: String, limit: Int = 20) async throws -> [SpotifyTrack] {
-        let q = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
-        let obj = try await request("/search?q=\(q)&type=track&limit=\(limit)")
+        let obj = try await request("/search?q=\(encode(query))&type=track&limit=\(limit)")
         let tracks = ((obj["tracks"] as? [String: Any])?["items"] as? [[String: Any]]) ?? []
         return tracks.compactMap { Self.parseTrack($0) }
     }
@@ -162,6 +198,9 @@ public final class SpotifyAPIClient {
 
     static func parseTrack(_ t: [String: Any]?) -> SpotifyTrack? {
         guard let t, let id = t["id"] as? String, let name = t["name"] as? String else { return nil }
+        // Episodios y locales no son canciones: su uri/duracion mentirian al resolver.
+        if let type = t["type"] as? String, type != "track" { return nil }
+        if (t["is_local"] as? Bool) == true { return nil }
         let artists = ((t["artists"] as? [[String: Any]]) ?? []).compactMap { $0["name"] as? String }
         let album = t["album"] as? [String: Any]
         let images = (album?["images"] as? [[String: Any]]) ?? []
@@ -173,7 +212,6 @@ public final class SpotifyAPIClient {
 
     private func queryDevice(_ deviceId: String?, prefix: String = "?") -> String {
         guard let deviceId, !deviceId.isEmpty else { return "" }
-        let enc = deviceId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? deviceId
-        return "\(prefix)device_id=\(enc)"
+        return "\(prefix)device_id=\(encode(deviceId))"
     }
 }

@@ -472,8 +472,12 @@ enum ArtworkHybridV12 {
             return persisted
         }
         func store(_ d: Decision) -> Decision {
-            decisionCache.setObject(DecisionBox(d), forKey: cacheKey as NSString, cost: 128)
-            if !d.provisional { DecisionStore.shared.set(cacheKey, d) } // provisional NUNCA se persiste como final (§67)
+            // Provisional NUNCA se cachea (ni en memoria): sin Vision completo
+            // no es final, y cachearla la dejaba permanente toda la sesion.
+            if !d.provisional {
+                decisionCache.setObject(DecisionBox(d), forKey: cacheKey as NSString, cost: 128)
+                DecisionStore.shared.set(cacheKey, d)
+            }
             return d
         }
 
@@ -689,7 +693,6 @@ enum ArtworkHybridV12 {
                     confidence: finalDec.confidence, reason: finalDec.reason,
                     topSafeFadeFrac: finalDec.topSafeFadeFrac, hasTopTextOrFace: finalDec.hasTopTextOrFace,
                     provisional: true, stats: finalDec.stats)
-                decisionCache.setObject(DecisionBox(provDec), forKey: cacheKey as NSString, cost: 128)
                 return provDec
             }
             return store(finalDec)

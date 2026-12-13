@@ -719,13 +719,18 @@ public enum ArtworkVideoMaker {
                             allowBackground: allowBackground, out: tallURL, jpegOut: tallJpegURL, decision: dec)
         if tallOk {
             let nvMarker = dir.appendingPathComponent("art-\(hash)_3x4v15a.nv")
-            if !resolved && (bgEntry || ArtworkComposer.isBackgrounded || provisionalDec) {
-                try? Data().write(to: nvMarker) // _a provisional sin Vision: reevaluar al despertar (§44)
+            if provisionalDec || bgEntry || ArtworkComposer.isBackgrounded {
+                // Provisional: el clip se usa, pero se reevaluara con Vision
+                // completo (el loader no lo da por final mientras exista .nv).
+                try? Data().write(to: nvMarker)
             } else {
                 try? FileManager.default.removeItem(at: nvMarker)
                 if resolved {
                     try? FileManager.default.removeItem(at: dir.appendingPathComponent("art-\(hash)_3x4v15a.mp4"))
                     try? FileManager.default.removeItem(at: dir.appendingPathComponent("art-\(hash)_tall15a.jpg"))
+                } else {
+                    try? FileManager.default.removeItem(at: dir.appendingPathComponent("art-\(hash)_3x4v15b.mp4"))
+                    try? FileManager.default.removeItem(at: dir.appendingPathComponent("art-\(hash)_tall15b.jpg"))
                 }
             }
             onTallDone?()

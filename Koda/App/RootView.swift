@@ -146,6 +146,8 @@ struct RootView: View {
             spotifyPath = []
         }
         .onOpenURL { url in
+            // El callback de OAuth de Spotify lo intercepta su sesion; si llega aqui, no es un enlace.
+            guard url.scheme != "koda-spotify" else { return }
             if !model.open(url) { model.linkError = "Koda can open links to YouTube and YouTube Music: songs, videos, albums, playlists, artists and channels." }
         }
         .alert("Couldn't Open Link", isPresented: Binding(get: { model.linkError != nil }, set: { if !$0 { model.linkError = nil } })) {

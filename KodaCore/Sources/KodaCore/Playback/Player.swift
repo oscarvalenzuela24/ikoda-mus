@@ -56,6 +56,9 @@ public final class Player {
     public var autoplay = true {
         didSet { persistSettings() }
     }
+    /// True while Spotify playback is resolving the rest of its queue in the background:
+    /// autoplay must not extend radio into that queue. Any explicit `play` or `stop` clears it.
+    @ObservationIgnored public var queueReserved = false
     /// Bring loud masters down to YouTube's loudness target, so songs play at a similar volume.
     public var normalizesVolume = true {
         didSet {
@@ -349,6 +352,7 @@ public final class Player {
     public func play(_ songs: [Song], startAt index: Int = 0, shuffled: Bool = false) {
         guard !songs.isEmpty else { return }
         queue.replace(with: songs, startAt: index, shuffled: shuffled)
+        queueReserved = false
         retried = []
         wantsToPlay = true
         loadCurrent(at: 0, fadeIn: fadeOutForSkip())
@@ -514,6 +518,7 @@ public final class Player {
 
     /// Stop and empty the queue.
     public func stop() {
+        queueReserved = false
         generation += 1
         endTransition()
         finishTail()
@@ -655,7 +660,7 @@ public final class Player {
         nextGeneration += 1
         let token = nextGeneration
         guard let wanted else {
-            if autoplay, queue.upcoming.isEmpty, queue.repeatMode == .off { extendWithRadio(thenAdvance: false) }
+            if autoplay, !queueReserved, queue.upcoming.isEmpty, queue.repeatMode == .off { extendWithRadio(thenAdvance: false) }
             return
         }
         let onStandby = usesStandby

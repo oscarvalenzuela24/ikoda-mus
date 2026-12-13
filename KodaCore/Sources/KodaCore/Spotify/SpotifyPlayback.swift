@@ -3,8 +3,11 @@ import Foundation
 /// Puente entre el catalogo de Spotify y el motor de audio de Koda: una
 /// `SpotifyTrack` suena resolviendo su version en YouTube Music (busqueda +
 /// puntuacion positiva por titulo/artista/duracion), igual que en mus. La
-/// primera cancion que resuelve empieza al momento; el resto de la cola se
-/// resuelve en segundo plano y se anade con `addToQueue`.
+/// primera cancion que resuelve empieza al momento; el resto se resuelve por
+/// trozos en segundo plano y se anade a la cola, con dos guardas: la orden
+/// debe seguir siendo la vigente (generacion) y la cola debe seguir siendo
+/// la nuestra (contiene la cancion sembrada o las ya anadidas). Mientras
+/// tanto `Player.queueReserved` impide que el autoplay meta radio en medio.
 @MainActor
 @Observable
 public final class SpotifyPlayback {
@@ -13,12 +16,12 @@ public final class SpotifyPlayback {
 
     /// trackId de Spotify -> cancion ya resuelta: no se busca dos veces.
     @ObservationIgnored private var cache: [String: Song] = [:]
-    /// Generacion de la ultima orden de reproduccion: lo que se resuelve en
-    /// segundo plano solo se encola si sigue siendo la orden vigente.
-    @ObservationIgnored private var playGeneration = 0
-
-    /// La cola de Spotify que esta sonando aqui.
+    /// La cola de Spotify que esta sonando aqui (se fija solo si arranca bien).
     public private(set) var localQueue: [SpotifyTrack] = []
+    /// Generacion de la ultima orden: lo resuelto en segundo plano solo se
+    /// encola si su orden sigue vigente. Se incrementa AL ENTRAR, asi manda
+    /// el ultimo toque, no el ultimo en terminar de resolver.
+    @ObservationIgnored private var playGeneration = 0
 
     public init(api: SpotifyAPIClient, music: YouTubeMusic) {
         self.api = api
@@ -67,39 +70,22 @@ public final class SpotifyPlayback {
     }
 
     /// Reproduce pistas del catalogo aqui, desde `startIndex`: suena la primera
-    /// que resuelve y el resto se encola cuando termina de resolver (hasta 60).
+    /// que resuelve y el resto se encola por trozos cuando va resolviendo.
     @discardableResult
     public func playTracks(_ tracks: [SpotifyTrack], player: Player, startIndex: Int = 0, shuffled: Bool = false) async -> Bool {
         guard !tracks.isEmpty else { return false }
-        localQueue = tracks
-        var window = Array(tracks.dropFirst(max(0, startIndex)).prefix(60))
-        if shuffled { window.shuffle() }
-        guard let (firstIndex, first) = await firstResolved(window) else { return false }
         playGeneration += 1
         let generation = playGeneration
+        var window = Array(tracks.dropFirst(max(0, startIndex)).prefix(60))
+        if shuffled { window.shuffle() }
+        guard let (firstIndex, first) = await firstResolved(window, generation: generation) else { return false }
+        guard playGeneration == generation else { return false }
+        localQueue = tracks
         player.play([first])
+        player.queueReserved = true
         let rest = Array(window.dropFirst(firstIndex + 1))
-        enqueueResolvedInBackground(rest, player: player, generation: generation)
+        enqueueResolvedInBackground(rest, player: player, generation: generation, firstSongID: first.id)
         return true
-    }
-
-    /// Resuelve el resto de la cola sin bloquear el arranque; solo se anade
-    /// si ninguna otra orden de reproduccion ha llegado mientras tanto.
-    private func enqueueResolvedInBackground(_ rest: [SpotifyTrack], player: Player, generation: Int) {
-        guard !rest.isEmpty else { return }
-        Task { [weak self] in
-            guard let self else { return }
-            let songs = await self.resolveQueue(rest)
-            guard !songs.isEmpty, self.playGeneration == generation else { return }
-            player.addToQueue(songs)
-        }
-    }
-
-    private func firstResolved(_ window: [SpotifyTrack]) async -> (Int, Song)? {
-        for (index, track) in window.enumerated() {
-            if let song = await resolve(track) { return (index, song) }
-        }
-        return nil
     }
 
     // MARK: DJ de Spotify
@@ -111,23 +97,23 @@ public final class SpotifyPlayback {
 
     /// DJ aqui: la sesion oficial suena en el motor de Koda; empieza con la
     /// primera pista que resuelve y encola el resto en segundo plano.
-    /// Devuelve cuantas pistas trae la sesion.
     @discardableResult
-    public func playDJ(player: Player, shuffled: Bool = false) async throws -> Int {
-        let tracks = try await djTracks()
-        guard !tracks.isEmpty else { throw SpotifyError.unresolved("la sesion del DJ (vacia)") }
-        localQueue = tracks
-        var window = Array(tracks.prefix(60))
-        if shuffled { window.shuffle() }
-        guard let (firstIndex, first) = await firstResolved(window) else {
-            throw SpotifyError.unresolved("la sesion del DJ en YouTube Music")
-        }
+    public func playDJ(player: Player, shuffled: Bool = false) async throws {
         playGeneration += 1
         let generation = playGeneration
+        let tracks = try await djTracks()
+        guard !tracks.isEmpty else { throw SpotifyError.unresolved("la sesion del DJ (vacia)") }
+        var window = Array(tracks.prefix(60))
+        if shuffled { window.shuffle() }
+        guard let (firstIndex, first) = await firstResolved(window, generation: generation) else {
+            throw SpotifyError.unresolved("la sesion del DJ en YouTube Music")
+        }
+        guard playGeneration == generation else { throw SpotifyError.cancelled }
+        localQueue = tracks
         player.play([first])
+        player.queueReserved = true
         let rest = Array(window.dropFirst(firstIndex + 1))
-        enqueueResolvedInBackground(rest, player: player, generation: generation)
-        return tracks.count
+        enqueueResolvedInBackground(rest, player: player, generation: generation, firstSongID: first.id)
     }
 
     /// DJ en un dispositivo del ecosistema (Alexa/Connect): manda el
@@ -153,26 +139,78 @@ public final class SpotifyPlayback {
         try await api.play(deviceId: deviceId, contextUri: playlist.uri)
     }
 
+    // MARK: Cola en segundo plano
+
+    private func firstResolved(_ window: [SpotifyTrack], generation: Int) async -> (Int, Song)? {
+        for (index, track) in window.enumerated() {
+            if playGeneration != generation { return nil }
+            if let song = await resolve(track) { return (index, song) }
+        }
+        return nil
+    }
+
+    /// Resuelve el resto por trozos de 8 y los anade a la cola a medida que
+    /// llegan. En cada paso exige: generacion vigente y cola nuestra (la
+    /// cancion actual o las siguientes son la sembrada o ya anadidas). Al
+    /// terminar (o al abortar por ajeno) libera la reserva de cola.
+    private func enqueueResolvedInBackground(_ rest: [SpotifyTrack], player: Player, generation: Int, firstSongID: String) {
+        guard !rest.isEmpty else {
+            player.queueReserved = false
+            return
+        }
+        Task { [weak self] in
+            guard let self else {
+                player.queueReserved = false
+                return
+            }
+            defer {
+                if self.playGeneration == generation { player.queueReserved = false }
+            }
+            var expected: Set<String> = [firstSongID]
+            func queueIsOurs() -> Bool {
+                guard self.playGeneration == generation else { return false }
+                let ids = Set(([player.current?.id].compactMap { $0 }) + player.upcoming.map(\.song.id))
+                return !ids.isDisjoint(with: expected)
+            }
+            var index = 0
+            while index < rest.count {
+                guard queueIsOurs() else { return }
+                let chunk = Array(rest[index..<min(index + 8, rest.count)])
+                let songs = await self.resolveQueue(chunk)
+                guard queueIsOurs() else { return }
+                if !songs.isEmpty {
+                    player.addToQueue(songs)
+                    expected.formUnion(songs.map(\.id))
+                }
+                index += chunk.count
+            }
+        }
+    }
+
     // MARK: Puntuacion
 
     /// Puntuacion positiva (0-100) de cada candidata de YouTube para una pista
-    /// de Spotify. Se acepta la mejor si llega a 50: titulo coincidente solo
-    /// ya suma 45, artista o duracion cercana empujan por encima. Devuelve
-    /// nil si ninguna llega (cover, otra mezcla, duracion lejana...).
+    /// de Spotify. Se acepta la mejor si llega a 50 (un titulo exacto solo ya
+    /// suma 45 y se acepta con eso si ademas no hay penalizacion de duracion
+    /// seria). Devuelve nil si ninguna llega (cover, otra mezcla...).
     static func bestMatch(_ candidates: [Song], for track: SpotifyTrack) -> Song? {
         let wantedTitle = normalize(track.title)
         let wantedArtist = normalize(track.artistLine)
-        var best: (song: Song, score: Double)?
+        var best: (song: Song, score: Double, exactTitle: Bool)?
         for song in candidates {
             var score = 0.0
+            var exactTitle = false
             let title = normalize(song.title)
-            if !title.isEmpty && !wantedTitle.isEmpty && (title == wantedTitle || title.contains(wantedTitle) || wantedTitle.contains(title)) {
+            if !title.isEmpty && !wantedTitle.isEmpty && title == wantedTitle {
+                score += 45
+                exactTitle = true
+            } else if containsSafe(wantedTitle, in: title) || containsSafe(title, in: wantedTitle) {
                 score += 45
             } else if wordOverlap(title, wantedTitle) >= 0.5 {
                 score += 25
             }
             let artist = normalize(song.artistLine)
-            if !artist.isEmpty && !wantedArtist.isEmpty && (artist.contains(wantedArtist) || wantedArtist.contains(artist)) {
+            if containsSafe(wantedArtist, in: artist) || containsSafe(artist, in: wantedArtist) {
                 score += 30
             } else if wantedArtist.split(separator: " ").contains(where: { $0.count > 2 && artist.contains(String($0)) }) {
                 score += 12
@@ -186,10 +224,19 @@ public final class SpotifyPlayback {
                 else { score -= 12 }
             }
             if song.isVideo { score -= 5 }
-            if best == nil || score > best!.score { best = (song, score) }
+            if best == nil || score > best!.score { best = (song, score, exactTitle) }
         }
-        guard let best, best.score >= 50 else { return nil }
-        return best.song
+        guard let best else { return nil }
+        if best.score >= 50 || (best.exactTitle && best.score >= 45) { return best.song }
+        return nil
+    }
+
+    /// `needle` dentro de `haystack` solo cuenta si la parte corta no es una
+    /// migaja ("love" dentro de "love story" no vale 45).
+    private static func containsSafe(_ needle: String, in haystack: String) -> Bool {
+        guard needle.count >= 3, !haystack.isEmpty else { return false }
+        guard Double(needle.count) / Double(haystack.count) >= 0.35 else { return false }
+        return haystack.contains(needle)
     }
 
     /// Fraccion de palabras de `a` que aparecen en `b`.

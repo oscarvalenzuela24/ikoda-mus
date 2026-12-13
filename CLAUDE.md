@@ -84,9 +84,9 @@ Koda-iOS.entitlements  the app group, put on the .ipa's bundles by CI's ad-hoc s
 docs/                mac.md (Mac decisions and scars), lastfm.md
 Packaging/           make-dmg.sh (CI's Mac .dmg: Finder lays out the install window on dmg-background.tiff through AppleScript,
                      disk icon = AppIcon.icns), dmg-background.swift (draws the TIFF, 1× + 2×; rerun and commit after changing it)
-Koda-Info.plist      extra Info.plist keys: URL scheme koda://, background audio, Live Activities, permission strings
+Koda-Info.plist      extra Info.plist keys: URL schemes koda:// and koda-spotify:// (Spotify OAuth callback), background audio, Live Activities, permission strings
                      altstore-source.json + altstore-source.py (the AltStore/SideStore source: template + generator from the releases)
-.github/workflows/   build.yml: tests KodaCore, builds the unsigned .ipa (xcode-27) and the universal .dmg (macos-26);
+.github/workflows/   build.yml: tests KodaCore, builds the unsigned .ipa (xcode-27); this personal fork ships iOS only (no Mac job);
                      altstore-source.yml: on release published/edited/deleted (or by hand) writes source.json to GitHub Pages
 ```
 

@@ -24,6 +24,7 @@ struct AnimatedCover: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var loop: Loop?
     @State private var isReady = false
+    @State private var foregroundRefresh = 0
 
     private struct Loop: Equatable {
         /// YouTube's album, so the next song from the same album keeps the loop going.
@@ -37,6 +38,10 @@ struct AnimatedCover: View {
         var art: AppSettings.AnimatedArt
         var allowed: Bool
         var shape: MotionArtwork.Shape
+        /// Smart Crop (mus) y el regreso a primer plano re-disparan la busqueda:
+        /// encender Smart Crop o volver de bloquear reevaluan la portada.
+        var smart: Bool
+        var refresh: Int
     }
 
     var body: some View {
@@ -49,34 +54,41 @@ struct AnimatedCover: View {
         }
         .animation(.smooth(duration: 0.6), value: isReady)
         .allowsHitTesting(false)
-        .task(id: Request(songID: song?.id, album: song?.album?.id, art: app.settings.animatedArt, allowed: playsAnimatedImages, shape: shape)) {
+        .task(id: Request(songID: song?.id, album: song?.album?.id, art: app.settings.animatedArt, allowed: playsAnimatedImages, shape: shape, smart: app.settings.smartArtworkEnabled, refresh: foregroundRefresh)) {
             await find()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            // Al volver a primer plano, lo provisional se reevalua con Vision completo.
+            if phase == .active { foregroundRefresh += 1 }
         }
         .onChange(of: loop != nil && isReady, initial: true) { _, showing in onShow?(showing) }
     }
 
     private func find() async {
         let setting = app.settings.animatedArt
-        guard let song, setting != .off, playsAnimatedImages else {
+        guard let song, playsAnimatedImages else {
             show(nil)
             return
         }
         // Another album's loop never lingers over this song's cover while its own is looked for.
         // A song that arrived without its album may still have a cover known by its id.
         if song.album?.id == nil || loop?.album != song.album?.id { show(nil) }
-        guard let covers = await app.motionArtwork.covers(for: song, allowsCellular: setting.allowsCellular),
+        // Smart Crop (mus) es el motor primario en este fork: el clip nace de la
+        // portada estatica y no depende del ajuste de loops de Apple (apagado
+        // por defecto). Los loops de Apple solo entran si Smart Crop no da clip.
+        #if os(iOS)
+        if app.settings.smartArtworkEnabled, !song.isVideo, song.artwork != nil, !Task.isCancelled,
+           let file = await SmartCropFallback.clipFile(for: song, shape: shape), !Task.isCancelled {
+            show(Loop(album: song.album?.id ?? "smartcrop:\(file.lastPathComponent)", file: file))
+            return
+        }
+        #endif
+        guard setting != .off,
+              let covers = await app.motionArtwork.covers(for: song, allowsCellular: setting.allowsCellular),
               covers.masters[shape] != nil,
               let file = await app.motionArtwork.loop(covers, shape: shape, pixels: AnimatedCover.pixels,
                                                        allowsCellular: setting.allowsCellular),
               !Task.isCancelled else {
-            // Sin loop de Apple: Smart Crop (mus) genera el clip desde la portada.
-            #if os(iOS)
-            if app.settings.smartArtworkEnabled, song.artwork != nil, !Task.isCancelled,
-               let file = await SmartCropFallback.clipFile(for: song, shape: shape) {
-                show(Loop(album: song.album?.id ?? "smartcrop:\(file.lastPathComponent)", file: file))
-                return
-            }
-            #endif
             if !Task.isCancelled { show(nil) }
             return
         }
@@ -264,22 +276,25 @@ extension LoopingVideo: UIViewRepresentable {
 enum LockScreenAnimatedArt {
     static func artwork(for song: Song, app: AppModel) async -> [String: MPMediaItemAnimatedArtwork] {
         let setting = app.settings.animatedArt
-        guard setting != .off else { return [:] }
-        if let covers = await app.motionArtwork.covers(for: song, allowsCellular: setting.allowsCellular) {
-            var out: [String: MPMediaItemAnimatedArtwork] = [:]
-            out[MPNowPlayingInfoProperty1x1AnimatedArtwork] = make(covers, shape: .square, motion: app.motionArtwork, allowsCellular: setting.allowsCellular)
-            if covers.masters[.tall] != nil {
-                out[MPNowPlayingInfoProperty3x4AnimatedArtwork] = make(covers, shape: .tall, motion: app.motionArtwork, allowsCellular: setting.allowsCellular)
-            }
-            return out
-        }
-        // Sin loop de Apple: Smart Crop (mus) lo genera desde la portada estatica.
+        var out: [String: MPMediaItemAnimatedArtwork] = [:]
+        // Smart Crop (mus) primero en iPhone: genera desde la portada estatica,
+        // sin depender del ajuste de loops de Apple. Los loops de Apple solo
+        // rellenan las formas que falten, y solo con Animated Art encendido.
         #if os(iOS)
-        if app.settings.smartArtworkEnabled, song.artwork != nil {
-            return await SmartCropFallback.lockArtwork(for: song)
+        if app.settings.smartArtworkEnabled, !song.isVideo, song.artwork != nil {
+            out = await SmartCropFallback.lockArtwork(for: song)
         }
         #endif
-        return [:]
+        if setting != .off,
+           let covers = await app.motionArtwork.covers(for: song, allowsCellular: setting.allowsCellular) {
+            if out[MPNowPlayingInfoProperty1x1AnimatedArtwork] == nil {
+                out[MPNowPlayingInfoProperty1x1AnimatedArtwork] = make(covers, shape: .square, motion: app.motionArtwork, allowsCellular: setting.allowsCellular)
+            }
+            if out[MPNowPlayingInfoProperty3x4AnimatedArtwork] == nil, covers.masters[.tall] != nil {
+                out[MPNowPlayingInfoProperty3x4AnimatedArtwork] = make(covers, shape: .tall, motion: app.motionArtwork, allowsCellular: setting.allowsCellular)
+            }
+        }
+        return out
     }
 
     /// The system calls both handlers on its own queues, so they are made outside the main actor.
