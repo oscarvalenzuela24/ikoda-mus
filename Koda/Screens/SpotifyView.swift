@@ -231,7 +231,7 @@ struct SpotifyView: View {
         message = "Resolviendo…"
         do {
             let ok = try await app.playSpotifyTracks([track])
-            message = ok ? nil : "Sin version en YouTube para «\(track.title)»."
+            message = ok ? nil : "Sin version en YouTube para «\(track.title)»." + (app.spotifyPlayback.lastResolveError.map { " (\($0))" } ?? "")
         } catch {
             message = error.localizedDescription
         }
@@ -328,7 +328,7 @@ struct SpotifyTrackListView: View {
                         message = "Resolviendo…"
                         do {
                             let ok = try await app.playSpotifyTracks(effectiveTracks, startIndex: index)
-                            message = ok ? nil : "Sin version en YouTube para esa cancion."
+                            message = ok ? nil : "Sin version en YouTube para esa cancion." + (app.spotifyPlayback.lastResolveError.map { " (\($0))" } ?? "")
                         } catch {
                             message = error.localizedDescription
                         }
@@ -462,7 +462,7 @@ struct SpotifyPlaylistDetailView: View {
         message = "Resolviendo…"
         do {
             let ok = try await app.playSpotifyTracks(tracks, startIndex: index, contextUri: playlist.uri)
-            message = ok ? nil : "Sin versiones en YouTube para esta playlist."
+            message = ok ? nil : "Sin versiones en YouTube para esta playlist." + (app.spotifyPlayback.lastResolveError.map { " (\($0))" } ?? "")
         } catch {
             message = error.localizedDescription
         }
@@ -473,7 +473,7 @@ struct SpotifyPlaylistDetailView: View {
         defer { isWorking = false }
         message = "Resolviendo en YouTube Music…"
         let ok = await app.spotifyPlayback.playTracks(tracks, player: player, startIndex: index)
-        message = ok ? nil : "Sin versiones en YouTube para esta playlist."
+        message = ok ? nil : "Sin versiones en YouTube para esta playlist." + (app.spotifyPlayback.lastResolveError.map { " (\($0))" } ?? "")
     }
 
     private func playOn(_ device: SpotifyDevice) async {
@@ -508,7 +508,8 @@ struct SpotifyPlaylistDetailView: View {
             index += step
         }
         guard !allSongs.isEmpty else {
-            message = "Sin versiones descargables en YouTube para esta playlist."
+            let detail = app.spotifyPlayback.lastResolveError.map { " (\($0))" } ?? ""
+            message = "Sin versiones descargables en YouTube para esta playlist.\(detail)"
             return
         }
         // Letras para lo que ya estaba descargado (lo nuevo lo calienta el
@@ -523,9 +524,14 @@ struct SpotifyPlaylistDetailView: View {
                 }
             }
         }
-                let unresolved = tracks.count - allSongs.count
-        message = (queuedFresh > 0 ? "\(queuedFresh) canciones en cola de descarga." : "Esas canciones ya estaban descargadas.")
-            + (unresolved > 0 ? " Sin version en YouTube: \(unresolved)." : "")
+        let unresolved = tracks.count - allSongs.count
+        var finalMessage = queuedFresh > 0 ? "\(queuedFresh) canciones en cola de descarga." : "Esas canciones ya estaban descargadas."
+        if unresolved > 0 {
+            finalMessage += " Sin version en YouTube: \(unresolved)"
+            if let detail = app.spotifyPlayback.lastResolveError { finalMessage += " (\(detail))" }
+            finalMessage += "."
+        }
+        message = finalMessage
     }
 }
 
@@ -707,7 +713,7 @@ struct SpotifyPlaylistsShelf: View {
         do {
             let tracks = try await app.spotifyAPI.playlistTracks(id: playlist.id, maxPages: 0)
             let ok = await app.spotifyPlayback.playTracks(tracks, player: player)
-            note = ok ? nil : "Sin versiones en YouTube para esta playlist."
+            note = ok ? nil : "Sin versiones en YouTube para esta playlist." + (app.spotifyPlayback.lastResolveError.map { " (\($0))" } ?? "")
         } catch {
             note = error.localizedDescription
         }
@@ -737,8 +743,8 @@ struct SpotifyLikedShelf: View {
                             Button {
                                 Task {
                                     do {
-                                        _ = try await app.playSpotifyTracks(liked, startIndex: index)
-                                        note = nil
+                                        let ok = try await app.playSpotifyTracks(liked, startIndex: index)
+                                        note = ok ? nil : "Sin version en YouTube para esa cancion." + (app.spotifyPlayback.lastResolveError.map { " (\($0))" } ?? "")
                                     } catch {
                                         note = error.localizedDescription
                                     }
@@ -789,8 +795,8 @@ struct SpotifyRecentShelf: View {
                             Button {
                                 Task {
                                     do {
-                                        _ = try await app.playSpotifyTracks(recent, startIndex: index)
-                                        note = nil
+                                        let ok = try await app.playSpotifyTracks(recent, startIndex: index)
+                                        note = ok ? nil : "Sin version en YouTube para esa cancion." + (app.spotifyPlayback.lastResolveError.map { " (\($0))" } ?? "")
                                     } catch {
                                         note = error.localizedDescription
                                     }

@@ -241,7 +241,9 @@ final class AppModel {
             return await LockScreenAnimatedArt.artwork(for: song, app: self)
         }
         // Descargas completas sin letra guardada (hook perdido al cerrar): recalientar en segundo plano.
-        let downloadedSongs = downloads.songs.filter { downloads.state(of: $0) == .downloaded }
+        // Acotado a 20 al arrancar: con bibliotecas enormes, recalientar todo de golpe
+        // compite en red con el primer toque (resolver/stream) y lo puede sonar a fallo.
+        let downloadedSongs = Array(downloads.songs.filter { downloads.state(of: $0) == .downloaded }.prefix(20))
         let lyricSources = settings.lyricsSources
         if !downloadedSongs.isEmpty {
             Task.detached(priority: .utility) {
@@ -373,18 +375,32 @@ final class AppModel {
     /// (contexto+offset en playlists, uris desde el toque en listas, tope 100
     /// como mus); sin externo, el camino local de siempre. Los botones que
     /// dicen "aqui"/"sin voz" NO pasan por aqui (intencion local explicita).
-    /// Si el envio REST falla se propaga el error, sin caer a local (mus).
+    /// Si el envio REST falla se propaga el error, sin caer a local en silencio
+    /// (mus), SALVO que el aparato ya no exista (404/sin dispositivo): ahi se
+    /// suelta su reflejo y suena aqui, para no dejar al usuario sin musica por
+    /// una sesion externa caducada.
     @discardableResult
     func playSpotifyTracks(_ tracks: [SpotifyTrack], startIndex: Int = 0, contextUri: String? = nil) async throws -> Bool {
         if let ext = spotifyExternal, ext.isActive, !ext.deviceId.isEmpty, spotifyDJ?.isActive != true {
-            if let contextUri, tracks.indices.contains(startIndex) {
-                try await sendToDevice(deviceId: ext.deviceId, name: ext.deviceName, contextUri: contextUri, offsetUri: tracks[startIndex].uri)
-            } else {
-                let uris = Array(tracks.dropFirst(max(0, startIndex)).prefix(100)).map(\.uri)
-                guard !uris.isEmpty else { return false }
-                try await sendToDevice(deviceId: ext.deviceId, name: ext.deviceName, uris: uris)
+            do {
+                if let contextUri, tracks.indices.contains(startIndex) {
+                    try await sendToDevice(deviceId: ext.deviceId, name: ext.deviceName, contextUri: contextUri, offsetUri: tracks[startIndex].uri)
+                } else {
+                    let uris = Array(tracks.dropFirst(max(0, startIndex)).prefix(100)).map(\.uri)
+                    guard !uris.isEmpty else { return false }
+                    try await sendToDevice(deviceId: ext.deviceId, name: ext.deviceName, uris: uris)
+                }
+                return true
+            } catch let error as SpotifyError {
+                let deviceGone: Bool
+                switch error {
+                case .noDevice: deviceGone = true
+                case .http(let code, _): deviceGone = code == 404
+                default: deviceGone = false
+                }
+                guard deviceGone else { throw error }
+                ext.stop()
             }
-            return true
         }
         return await spotifyPlayback.playTracks(tracks, player: player, startIndex: startIndex)
     }

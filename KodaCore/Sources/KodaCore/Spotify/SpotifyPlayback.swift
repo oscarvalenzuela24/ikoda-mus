@@ -16,6 +16,8 @@ public final class SpotifyPlayback {
 
     /// trackId de Spotify -> cancion ya resuelta: no se busca dos veces.
     @ObservationIgnored private var cache: [String: Song] = [:]
+    /// Ultimo error de busqueda (distingue "sin version" de "YouTube no respondia").
+    public private(set) var lastResolveError: String?
     /// Generacion de la ultima orden: lo resuelto en segundo plano solo se
     /// encola si su orden sigue vigente. Se incrementa AL ENTRAR, asi manda
     /// el ultimo toque, no el ultimo en terminar de resolver.
@@ -39,36 +41,99 @@ public final class SpotifyPlayback {
         if let cached = cache[track.id] { return cached }
         let queries = ["\(track.artistLine) \(track.title)", track.title]
         var seen: Set<String> = []
+        var sawError: String?
         for query in queries where !query.isEmpty {
-            guard let results = try? await music.search(query, filter: .songs) else { continue }
+            let (results, error) = await searchWithRetry(query, filter: .songs)
+            if let error { sawError = error }
+            guard let results else { continue }
             let fresh = results.songs.filter { seen.insert($0.id).inserted }
             if let song = Self.bestMatch(fresh, for: track) {
                 let enriched = await enrich(song, track: track)
                 cache[track.id] = enriched
+                lastResolveError = nil
                 return enriched
             }
         }
-        if let results = try? await music.search(track.title, filter: .all) {
-            let pool = (results.topSongs + results.songs).filter { seen.insert($0.id).inserted }
+        let (allResults, allError) = await searchWithRetry(track.title, filter: .all)
+        if let allError { sawError = allError }
+        if let allResults {
+            let pool = (allResults.topSongs + allResults.songs).filter { seen.insert($0.id).inserted }
             if let song = Self.bestMatch(pool, for: track) {
                 let enriched = await enrich(song, track: track)
                 cache[track.id] = enriched
+                lastResolveError = nil
                 return enriched
             }
         }
+        lastResolveError = sawError
         return nil
+    }
+
+    /// Una busqueda con UN reintento corto si LANZA (red/429): un fallo
+    /// transitorio no debe leerse como "sin version en YouTube" (era el bug
+    /// de la rafaga concurrente: todo nil silencioso). Vacio no reintenta.
+    private func searchWithRetry(_ query: String, filter: SearchFilter) async -> (results: SearchResults?, error: String?) {
+        do {
+            return (try await music.search(query, filter: filter), nil)
+        } catch is CancellationError {
+            return (nil, nil)
+        } catch let firstError {
+            // 429: YouTube pide aire; el resto de fallos transitorios, un respiro corto.
+            let waitMs: Int64 = (firstError as? MusicError) == .rateLimited ? 1500 : 800
+            try? await Task.sleep(for: .milliseconds(waitMs))
+            do {
+                return (try await music.search(query, filter: filter), nil)
+            } catch is CancellationError {
+                return (nil, nil)
+            } catch {
+                return (nil, Self.describeSearchError(error))
+            }
+        }
+    }
+
+    /// Texto corto para `lastResolveError`: que el usuario (y el diagnostico)
+    /// distinga "sin version" de "YouTube no respondia en ese momento".
+    private static func describeSearchError(_ error: Error) -> String {
+        guard let musicError = error as? MusicError else { return String(describing: error) }
+        switch musicError {
+        case .network: return "sin conexion con YouTube Music"
+        case .rateLimited: return "YouTube limito las busquedas (429)"
+        case .badResponse(let code): return "YouTube respondio \(code)"
+        case .botCheck: return "YouTube pidio esperar (bot check)"
+        case .signedOut: return "la sesion de YouTube caduco"
+        case .unplayable(let reason): return reason ?? "contenido no reproducible"
+        }
     }
 
     /// Como `resolveQueue` pero con hasta `concurrency` resoluciones en vuelo
     /// (solo el camino de descargas): el orden se conserva por indice y la
     /// cache se guarda en el actor. La ruta de reproduccion sigue secuencial.
-    public func resolveQueueConcurrent(_ tracks: [SpotifyTrack], concurrency: Int = 4) async -> [Song] {
+    /// Concurrencia baja a proposito (2) con escalonado suave: con 4 en vuelo
+    /// YouTube respondia 429 y cada fallo se leia como "sin version" (bug
+    /// reportado en dispositivo en la IPA que trajo la descarga completa).
+    public func resolveQueueConcurrent(_ tracks: [SpotifyTrack], concurrency: Int = 2) async -> [Song] {
         var songsByIndex: [Int: Song] = [:]
         var nextIndex = 0
         await withTaskGroup(of: (Int, Song?).self) { group in
             var inFlight = 0
-            func fill() {
-                while inFlight < concurrency, nextIndex < tracks.count {
+            var launched = 0
+            while inFlight < concurrency, nextIndex < tracks.count {
+                if launched > 0 { try? await Task.sleep(for: .milliseconds(120)) }
+                let index = nextIndex
+                nextIndex += 1
+                inFlight += 1
+                launched += 1
+                let track = tracks[index]
+                group.addTask { [weak self] in
+                    guard let self else { return (index, nil) }
+                    return (index, await self.resolve(track))
+                }
+            }
+            while let result = await group.next() {
+                inFlight -= 1
+                if let song = result.1 { songsByIndex[result.0] = song }
+                if inFlight < concurrency, nextIndex < tracks.count {
+                    try? await Task.sleep(for: .milliseconds(120))
                     let index = nextIndex
                     nextIndex += 1
                     inFlight += 1
@@ -78,12 +143,6 @@ public final class SpotifyPlayback {
                         return (index, await self.resolve(track))
                     }
                 }
-            }
-            fill()
-            while let result = await group.next() {
-                inFlight -= 1
-                if let song = result.1 { songsByIndex[result.0] = song }
-                fill()
             }
         }
         return tracks.indices.compactMap { songsByIndex[$0] }
@@ -181,9 +240,9 @@ public final class SpotifyPlayback {
         var window = Array(tracks.prefix(60))
         if shuffled { window.shuffle() }
         guard let (firstIndex, first) = await firstResolved(window, generation: generation) else {
-            throw playGeneration == generation
-                ? SpotifyError.unresolved("la sesion del DJ en YouTube Music")
-                : SpotifyError.cancelled
+            if playGeneration != generation { throw SpotifyError.cancelled }
+            let detail = lastResolveError.map { " (\($0))" } ?? ""
+            throw SpotifyError.unresolved("la sesion del DJ en YouTube Music\(detail)")
         }
         guard playGeneration == generation else { throw SpotifyError.cancelled }
         player.play([first])
