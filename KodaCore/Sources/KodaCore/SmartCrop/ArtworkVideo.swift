@@ -19,9 +19,9 @@ import Vision
 enum ArtworkMode { case square, tall }
 
 enum ArtworkComposer {
-    static let srgb = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+    nonisolated(unsafe) static let srgb = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
-    private static let ditherTile: CGImage? = {
+    nonisolated(unsafe) private static let ditherTile: CGImage? = {
         let n = 128
         var bytes = [UInt8](repeating: 0, count: n * n)
         var seed: UInt32 = 0x9E3779B9
@@ -48,13 +48,13 @@ enum ArtworkComposer {
 
     struct Layers { let cover: CGImage; let ext: CGImage; let extSoft: CGImage?; let fullBleed: Bool; let anchorX: CGFloat; let anchorY: CGFloat; let zoomFactor: CGFloat }
     /// Memo de Layers por hash+modo+size (JPEG/clip/preview ya no recomponen 3 veces).
-    private static let layersCache: NSCache<NSString, AnyObject> = {
+    nonisolated(unsafe) private static let layersCache: NSCache<NSString, AnyObject> = {
         let c = NSCache<NSString, AnyObject>()
         c.countLimit = 8
         c.totalCostLimit = 72 * 1024 * 1024
         return c
     }()
-    private static let layersLock = NSLock()
+    nonisolated(unsafe) private static let layersLock = NSLock()
     static func memoizedLayers(for image: UIImage, size: CGSize, soft: Bool, fullBleed: Bool, hash: String, decision: ArtworkHybridV12.Decision? = nil) -> Layers? {
         let key = "\(hash)|\(Int(size.width))x\(Int(size.height))|\(soft ? "s" : "h")|\(fullBleed ? "b" : "a")|\(decision?.useCrop == true ? "C" : (decision == nil ? "-" : "A"))|\(Int(((decision?.offX ?? 0) / 16).rounded()))x\(Int(((decision?.offY ?? 0) / 16).rounded()))"
         if let hit = layersCache.object(forKey: key as NSString) as? _LayersBox { return hit.v }
@@ -74,15 +74,15 @@ enum ArtworkComposer {
         return L
     }
     private final class _LayersBox: NSObject { let v: Layers; init(_ v: Layers) { self.v = v } }
-    private static let ci = CIContext()
-    private static let ciSoft = CIContext(options: [.useSoftwareRenderer: true])
+    private nonisolated(unsafe) static let ci = CIContext()
+    nonisolated(unsafe) private static let ciSoft = CIContext(options: [.useSoftwareRenderer: true])
     /// Flag de ciclo de vida para no generar en segundo plano (GPU revocada mataria la app).
-    private static let bgLock = NSLock()
-    private static var _backgrounded = false
+    nonisolated(unsafe) private static let bgLock = NSLock()
+    nonisolated(unsafe) private static var _backgrounded = false
     static var isBackgrounded: Bool { bgLock.lock(); defer { bgLock.unlock() }; return _backgrounded }
     static func setBackgrounded(_ v: Bool) { bgLock.lock(); _backgrounded = v; bgLock.unlock() }
-    private static let warmLock = NSLock()
-    private static var visionWarmed = false
+    nonisolated(unsafe) private static let warmLock = NSLock()
+    nonisolated(unsafe) private static var visionWarmed = false
     /// Precalienta los modelos de Vision una vez (la primera petición de cada
     /// tipo paga la carga del modelo): imagen gris 96x96 en cola utility.
     static func warmUpVision() {

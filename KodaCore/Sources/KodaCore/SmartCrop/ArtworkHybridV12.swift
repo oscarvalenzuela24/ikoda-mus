@@ -235,7 +235,7 @@ enum ArtworkHybridV12 {
     }
 
     // NSCache es thread-safe; no hace falta lock propio.
-    private static let decisionCache: NSCache<NSString, DecisionBox> = {
+    nonisolated(unsafe) private static let decisionCache: NSCache<NSString, DecisionBox> = {
         let cache = NSCache<NSString, DecisionBox>()
         cache.countLimit = 96
         cache.totalCostLimit = 2 * 1024 * 1024
@@ -243,7 +243,7 @@ enum ArtworkHybridV12 {
     }()
 
     /// Una sola portada con Vision/morfología a la vez: menos picos de CPU y de calor.
-    private static let heavyLock = NSLock()
+    nonisolated(unsafe) private static let heavyLock = NSLock()
 
     private static let rgbaInfo = CGBitmapInfo.byteOrder32Big.rawValue |
         CGImageAlphaInfo.premultipliedLast.rawValue
