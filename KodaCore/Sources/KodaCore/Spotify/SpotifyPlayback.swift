@@ -45,15 +45,17 @@ public final class SpotifyPlayback {
             guard let results = try? await music.search(query, filter: .songs) else { continue }
             let fresh = results.songs.filter { seen.insert($0.id).inserted }
             if let song = Self.bestMatch(fresh, for: track) {
-                cache[track.id] = song
-                return song
+                let enriched = await enrich(song, track: track)
+                cache[track.id] = enriched
+                return enriched
             }
         }
         if let results = try? await music.search(track.title, filter: .all) {
             let pool = (results.topSongs + results.songs).filter { seen.insert($0.id).inserted }
             if let song = Self.bestMatch(pool, for: track) {
-                cache[track.id] = song
-                return song
+                let enriched = await enrich(song, track: track)
+                cache[track.id] = enriched
+                return enriched
             }
         }
         return nil
@@ -61,12 +63,41 @@ public final class SpotifyPlayback {
 
     /// Resuelve una lista entera en orden, saltando las que no tengan version.
     public func resolveQueue(_ tracks: [SpotifyTrack]) async -> [Song] {
+        await resolveQueue(tracks, shouldContinue: { true })
+    }
+
+    /// Como la anterior pero se detiene si la orden deja de ser vigente
+    /// (ritmo de bateria: no seguir buscando para una cola ya abandonada).
+    private func resolveQueue(_ tracks: [SpotifyTrack], shouldContinue: @MainActor () -> Bool) async -> [Song] {
         var out: [Song] = []
         out.reserveCapacity(tracks.count)
         for track in tracks {
+            guard shouldContinue() else { break }
             if let song = await resolve(track) { out.append(song) }
         }
         return out
+    }
+
+    /// Rellena album/artwork/duracion que la busqueda no traiga: la ruta de
+    /// respaldo (.all) no trae album nunca, y sin album el registro guardado
+    /// (descarga) queda sin titulo ni enlace de album en toda la app.
+    /// Solo pide detalles si falta algo; la ruta principal suele venir completa.
+    private func enrich(_ song: Song, track: SpotifyTrack) async -> Song {
+        var out = song
+        if out.artwork == nil, let artwork = track.artwork { out.artwork = artwork }
+        if out.album == nil || out.artwork == nil || out.duration == nil,
+           let details = (try? await music.songDetails(out.id)) ?? nil {
+            if out.album == nil { out.album = details.album }
+            if out.artwork == nil { out.artwork = details.artwork }
+            if out.duration == nil { out.duration = details.duration }
+        }
+        return out
+    }
+
+    /// El id de Spotify de una cancion ya resuelta (para enviarla a un dispositivo).
+    public func spotifyTrackID(for song: Song?) -> String? {
+        guard let song else { return nil }
+        return cache.first { $0.value.id == song.id }?.key
     }
 
     /// Reproduce pistas del catalogo aqui, desde `startIndex`: suena la primera
@@ -134,7 +165,12 @@ public final class SpotifyPlayback {
 
     /// DJ en un dispositivo del ecosistema (Alexa/Connect): manda el
     /// context_uri oficial; la sesion la lleva Spotify, sin pasar por aqui.
-    public func playDJ(onDevice deviceId: String?) async throws {
+    /// La voz del DJ solo existe en la reproduccion del propio Spotify: en
+    /// los dispositivos de la app de Spotify suena completa; en altavoces
+    /// Connect depende del cliente del aparato. Aqui en Koda (YouTube) la
+    /// voz es imposible por construccion. Se pausa lo local antes de mandar.
+    public func playDJ(onDevice deviceId: String?, player: Player) async throws {
+        player.pause(from: "DJ en dispositivo")
         try await api.play(deviceId: deviceId, contextUri: Self.djContextURI)
     }
 
@@ -185,10 +221,17 @@ public final class SpotifyPlayback {
             var expected: Set<String> = [firstSongID]
             var index = 0
             while index < rest.count {
+                // Ritmo de bateria: no resolver todo de golpe. Se continua
+                // cuando quedan pocas en espera (minutos de margen, sin huecos).
+                while index > 0, player.upcoming.count > 3, self.playGeneration == generation {
+                    try? await Task.sleep(for: .seconds(2))
+                }
                 guard self.playGeneration == generation,
                       !Set(([player.current?.id].compactMap { $0 }) + player.upcoming.map(\.song.id)).isDisjoint(with: expected) else { return }
                 let chunk = Array(rest[index..<min(index + 8, rest.count)])
-                let songs = await self.resolveQueue(chunk)
+                let songs = await self.resolveQueue(chunk, shouldContinue: { [weak self] in
+                    self?.playGeneration == generation
+                })
                 guard self.playGeneration == generation,
                       !Set(([player.current?.id].compactMap { $0 }) + player.upcoming.map(\.song.id)).isDisjoint(with: expected) else { return }
                 if !songs.isEmpty {

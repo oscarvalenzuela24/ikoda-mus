@@ -273,7 +273,7 @@ enum LockScreenAnimatedArt {
         // rellenan las formas que falten, y solo con Animated Art encendido.
         #if os(iOS)
         if app.settings.smartArtworkEnabled, !song.isVideo, song.artwork != nil {
-            out = await SmartCropFallback.lockArtwork(for: song)
+            out = SmartCropFallback.lockArtwork(for: song)
         }
         #endif
         if setting != .off,

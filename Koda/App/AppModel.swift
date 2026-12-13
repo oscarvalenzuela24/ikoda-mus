@@ -158,7 +158,14 @@ final class AppModel {
         try? audioDirectory.setResourceValues(values)
         let audio = AudioStore(directory: audioDirectory, cacheLimit: settings.cacheLimit.rawValue)
         player.audioStore = audio
-        downloads = Downloads(store: audio, music: music)
+        let lyricsClient = lyrics
+        downloads = Downloads(store: audio, music: music, onDownloaded: { song in
+            // Letra y portada quedan en cache (disco/personales) para escuchar sin conexion.
+            _ = await lyricsClient.lyrics(for: song, sources: settings.lyricsSources)
+            if let artwork = song.artwork {
+                _ = await ImagePipeline.shared.image(artwork.url(pixels: 600), pixels: 600)
+            }
+        })
         player.onSongStarted = { [library, videos] song in
             // A song and a video never play over each other.
             videos.pause()
@@ -218,6 +225,7 @@ final class AppModel {
         }
         connectAccounts()
         Task { [weak self, motionArtwork] in
+            guard settings.animatedArt != .off else { return } // sin loops de Apple no hace falta el indice
             let known = await motionArtwork.knownAlbumCovers()
             self?.albumMotion.merge(known) { found, _ in found }
         }

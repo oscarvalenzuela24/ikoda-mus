@@ -1,7 +1,7 @@
 import Foundation
 
 /// One sung word, or part of one: providers split long words into syllables.
-public struct LyricWord: Hashable, Sendable {
+public struct LyricWord: Hashable, Sendable, Codable {
     public var text: String
     /// Seconds from the start of the song.
     public var start: TimeInterval
@@ -20,7 +20,7 @@ public struct LyricWord: Hashable, Sendable {
 }
 
 /// Who sings a line, when the lyrics say.
-public enum LyricVoice: Hashable, Sendable {
+public enum LyricVoice: Hashable, Sendable, Codable {
     /// The main singer, or the only one.
     case lead
     /// The second singer of a duet.
@@ -29,7 +29,7 @@ public enum LyricVoice: Hashable, Sendable {
     case together
 }
 
-public struct LyricLine: Hashable, Sendable, Identifiable {
+public struct LyricLine: Hashable, Sendable, Identifiable, Codable {
     public var id: Int
     /// Seconds from the start of the song.
     public var time: TimeInterval
@@ -56,7 +56,7 @@ public struct LyricLine: Hashable, Sendable, Identifiable {
     public var isWordTimed: Bool { !words.isEmpty }
 }
 
-public enum Lyrics: Sendable, Equatable {
+public enum Lyrics: Sendable, Equatable, Codable {
     case synced([LyricLine])
     case plain(String)
 

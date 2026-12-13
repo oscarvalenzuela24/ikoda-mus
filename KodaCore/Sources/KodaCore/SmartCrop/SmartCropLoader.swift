@@ -43,6 +43,16 @@ public enum SmartCropLoader {
         func release(_ key: String) {
             claimed.remove(key)
         }
+
+        private var lastPrune: Date = .distantPast
+
+        /// La poda no hace falta en cada generacion: una vez al minuto basta.
+        func claimPrune() -> Bool {
+            let now = Date()
+            guard now.timeIntervalSince(lastPrune) > 60 else { return false }
+            lastPrune = now
+            return true
+        }
     }
 
     private static let inFlight = InFlight()
@@ -52,7 +62,7 @@ public enum SmartCropLoader {
     /// compartido entre llamantes simultaneos de la misma portada. Un clip
     /// marcado provisional (`.nv`: decidido sin Vision completo o en segundo
     /// plano) no se da por final: se regenera al pedirlo de nuevo.
-    public static func makeClips(image: UIImage, hash: String, directory: URL) async -> (square: URL?, tall: URL?) {
+    public static func makeClips(image: UIImage, hash: String, directory: URL, allowBackground: Bool = false) async -> (square: URL?, tall: URL?) {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let squareURL = directory.appendingPathComponent("art-\(hash)_1x1v3.mp4")
         let tallB = directory.appendingPathComponent("art-\(hash)_3x4v15b.mp4")
@@ -78,12 +88,14 @@ public enum SmartCropLoader {
             return (exists(squareURL) ? squareURL : nil, tall)
         }
         let result = await Task.detached(priority: .utility) {
-            ArtworkVideoMaker.makeClips(image: image, hash: hash, dir: directory)
+            ArtworkVideoMaker.makeClips(image: image, hash: hash, dir: directory, allowBackground: allowBackground)
             let tall = exists(tallB) ? tallB : (exists(tallA) ? tallA : nil)
             return (exists(squareURL) ? squareURL : nil, tall)
         }.value
         await inFlight.release(hash)
-        prune(directory: directory, maxBytes: 400_000_000)
+        if await inFlight.claimPrune() {
+            prune(directory: directory, maxBytes: 400_000_000)
+        }
         return result
     }
 

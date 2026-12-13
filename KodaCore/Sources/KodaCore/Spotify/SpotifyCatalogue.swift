@@ -36,27 +36,34 @@ public final class SpotifyCatalogue {
     /// Sin `force`, reutiliza lo cargado si esta dentro del TTL y sin error.
     /// Llamadas simultaneas comparten una misma pasada.
     public func refresh(force: Bool = false) async {
-        if !force, let loadedAt, Date().timeIntervalSince(loadedAt) < Self.ttl, isLoaded, lastError == nil {
-            return
+        if !force, isLoaded, let loadedAt {
+            // Con error reciente no se machaca la radio en cada aparicion:
+            // 60 s de respiro (el refresco manual sigue forzando).
+            let freshness: TimeInterval = lastError == nil ? Self.ttl : 60
+            if Date().timeIntervalSince(loadedAt) < freshness { return }
         }
         if let inFlight {
             await inFlight.value
             if !force { return }
         }
         let task = Task {
+            // En paralelo: mismo resultado, un tercio del tiempo de radio.
+            async let playlistsResult = self.api.myPlaylists()
+            async let likedResult = self.api.likedTracks()
+            async let recentResult = self.api.recentlyPlayed()
             var firstError: String?
             do {
-                self.playlists = try await self.api.myPlaylists()
+                self.playlists = try await playlistsResult
             } catch {
                 if firstError == nil { firstError = "Tus playlists: " + error.localizedDescription }
             }
             do {
-                self.liked = try await self.api.likedTracks()
+                self.liked = try await likedResult
             } catch {
                 if firstError == nil { firstError = "Me gusta: " + error.localizedDescription }
             }
             do {
-                self.recent = try await self.api.recentlyPlayed()
+                self.recent = try await recentResult
             } catch {
                 if firstError == nil { firstError = "Escuchado reciente: " + error.localizedDescription }
             }

@@ -19,6 +19,7 @@ struct NowPlayingView: View {
     /// Inclinacion 3D de la portada (mus §81 / referencia Onda): servicio en
     /// hoja del arbol para que sus 20 Hz no reevalen todo el reproductor.
     @State private var coverTilt = CoverTiltService()
+    @State private var showsSpotifyDevices = false
     /// Room for the cover and the lyrics or queue side by side: a Mac window, an iPad in landscape.
     @State private var isWide = false
     /// The album's tall loop is ready to show.
@@ -322,16 +323,33 @@ struct NowPlayingView: View {
         HStack(spacing: 0) {
             panelButton(.lyrics, systemImage: "quote.bubble", activeImage: "quote.bubble.fill", label: "Lyrics")
                 .frame(maxWidth: .infinity)
-            AirPlayButton()
-                #if os(macOS)
-                // AppKit's route button draws its symbol as large as its view, so the view is the
-                // size of the symbols beside it.
-                .frame(width: CGFloat(20).scaled, height: CGFloat(20).scaled)
-                #endif
+            if app.spotifyAuth.isConnected {
+                // "Escuchar en" (mus): dispositivos Spotify/Alexa desde el
+                // reproductor; la salida AirPlay del sistema vive en la hoja.
+                Button {
+                    showsSpotifyDevices = true
+                } label: {
+                    Image(systemName: "airplayaudio")
+                        .font(.scaled(.body).weight(.semibold))
+                }
+                .accessibilityLabel("Escuchar en")
                 .frame(width: 52, height: 40)
                 .frame(maxWidth: .infinity)
+            } else {
+                AirPlayButton()
+                    #if os(macOS)
+                    // AppKit's route button draws its symbol as large as its view, so the view is the
+                    // size of the symbols beside it.
+                    .frame(width: CGFloat(20).scaled, height: CGFloat(20).scaled)
+                    #endif
+                    .frame(width: 52, height: 40)
+                    .frame(maxWidth: .infinity)
+            }
             panelButton(.queue, systemImage: "list.bullet", activeImage: "list.bullet", label: "Queue")
                 .frame(maxWidth: .infinity)
+        }
+        .sheet(isPresented: $showsSpotifyDevices) {
+            SpotifyDevicesSheet().appEnvironment(app)
         }
     }
 

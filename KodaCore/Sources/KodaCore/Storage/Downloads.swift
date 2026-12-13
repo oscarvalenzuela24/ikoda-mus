@@ -81,6 +81,8 @@ public final class Downloads {
 
     @ObservationIgnored public let store: AudioStore
     @ObservationIgnored private let music: YouTubeMusic
+    /// Al terminar una descarga: la app calienta letra y portada para offline.
+    @ObservationIgnored private let onDownloaded: (@MainActor (Song) async -> Void)?
     @ObservationIgnored private var session: URLSession
     @ObservationIgnored private var queue: [String] = []
     @ObservationIgnored private var running: [String: Task<Void, Never>] = [:]
@@ -95,9 +97,10 @@ public final class Downloads {
         static let quality = "koda.downloads.quality"
     }
 
-    public init(store: AudioStore, music: YouTubeMusic) {
+    public init(store: AudioStore, music: YouTubeMusic, onDownloaded: (@MainActor (Song) async -> Void)? = nil) {
         self.store = store
         self.music = music
+        self.onDownloaded = onDownloaded
         let cellular = UserDefaults.standard.object(forKey: Keys.cellular) as? Bool ?? true
         allowsCellular = cellular
         quality = UserDefaults.standard.string(forKey: Keys.quality).flatMap(StreamQuality.init(rawValue:)) ?? .high
@@ -154,6 +157,19 @@ public final class Downloads {
         self.songs.insert(contentsOf: fresh, at: 0)
         queue += fresh.map(\.id)
         pump()
+    }
+
+    /// Refresh the stored record (album, artwork) of songs already downloaded,
+    /// e.g. enriched after the fact from Spotify. Bytes are not touched.
+    public func updateStored(_ songs: [Song]) {
+        let downloaded = songs.filter { state(of: $0) == .downloaded }
+        guard !downloaded.isEmpty else { return }
+        store.markDownloaded(downloaded)
+        for song in downloaded {
+            if let index = self.songs.firstIndex(where: { $0.id == song.id }) {
+                self.songs[index] = song
+            }
+        }
     }
 
     public func remove(_ songs: [Song]) {
@@ -232,6 +248,9 @@ public final class Downloads {
         states[id] = .downloaded
         batchFinished += 1
         bytes = store.downloadBytes
+        if let onDownloaded {
+            Task { await onDownloaded(song) }
+        }
     }
 
     private func progress(_ id: String) -> Double {

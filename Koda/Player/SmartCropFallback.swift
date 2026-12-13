@@ -22,12 +22,12 @@ enum SmartCropFallback {
         var image: UIImage
     }
 
-    private static func clips(for song: Song) async -> Made? {
+    private static func clips(for song: Song, allowBackground: Bool = false) async -> Made? {
         guard !song.isVideo, let artwork = song.artwork else { return nil }
         let url = artwork.url(pixels: 720)
         guard let image = await ImagePipeline.shared.image(url, pixels: 720) else { return nil }
         let hash = SmartCropLoader.hash(for: url)
-        let made = await SmartCropLoader.makeClips(image: image, hash: hash, directory: directory)
+        let made = await SmartCropLoader.makeClips(image: image, hash: hash, directory: directory, allowBackground: allowBackground)
         guard made.square != nil || made.tall != nil else { return nil }
         let fm = FileManager.default
         let tallJPEG: URL?
@@ -42,38 +42,61 @@ enum SmartCropFallback {
     }
 
     /// El fichero del clip para la forma pedida (o el otro si falta).
-    static func clipFile(for song: Song, shape: MotionArtwork.Shape) async -> URL? {
-        guard let made = await clips(for: song) else { return nil }
+    static func clipFile(for song: Song, shape: MotionArtwork.Shape, allowBackground: Bool = false) async -> URL? {
+        guard let made = await clips(for: song, allowBackground: allowBackground) else { return nil }
         switch shape {
         case .tall: return made.tall ?? made.square
         default: return made.square ?? made.tall
         }
     }
 
-    /// Los `MPMediaItemAnimatedArtwork` del Lock Screen desde Smart Crop. La
-    /// preview alta usa el primer fotograma 3:4 ya renderizado, no la cuadrada.
-    static func lockArtwork(for song: Song) async -> [String: MPMediaItemAnimatedArtwork] {
-        guard let made = await clips(for: song) else { return [:] }
-        var out: [String: MPMediaItemAnimatedArtwork] = [:]
-        if let square = made.square {
-            out[MPNowPlayingInfoProperty1x1AnimatedArtwork] = make(id: "smartcrop-\(made.hash)-square", preview: made.image, previewFile: nil, file: square)
-        }
-        if let tall = made.tall {
-            out[MPNowPlayingInfoProperty3x4AnimatedArtwork] = make(id: "smartcrop-\(made.hash)-tall", preview: made.image, previewFile: made.tallJPEG, file: tall)
-        }
-        return out
+    /// Los `MPMediaItemAnimatedArtwork` del Lock Screen, PEREZOSOS como los de
+    /// Apple: registrarlos no genera nada; el sistema pide la preview y el
+    /// fichero solo cuando va a mostrarlos. Antes, cada cambio de cancion
+    /// pagaba Vision+codificacion aunque nadie mirara el bloqueo: bateria.
+    /// Si pide en segundo plano, el motor decide provisional (ambiental) y lo
+    /// reevalua en primer plano con la marca .nv.
+    static func lockArtwork(for song: Song) -> [String: MPMediaItemAnimatedArtwork] {
+        guard !song.isVideo, let artwork = song.artwork else { return [:] }
+        let hash = SmartCropLoader.hash(for: artwork.url(pixels: 720))
+        return [
+            MPNowPlayingInfoProperty1x1AnimatedArtwork: makeLazy(id: "smartcrop-\(hash)-square", song: song, shape: .square, hash: hash),
+            MPNowPlayingInfoProperty3x4AnimatedArtwork: makeLazy(id: "smartcrop-\(hash)-tall", song: song, shape: .tall, hash: hash),
+        ]
     }
 
-    nonisolated private static func make(id: String, preview: UIImage, previewFile: URL?, file: URL) -> MPMediaItemAnimatedArtwork {
+    private static func previewImage(for song: Song, shape: MotionArtwork.Shape, hash: String) async -> UIImage? {
+        if shape == .tall {
+            let fm = FileManager.default
+            for suffix in ["b", "a"] {
+                let jpeg = directory.appendingPathComponent("art-\(hash)_tall15\(suffix).jpg")
+                if let data = try? Data(contentsOf: jpeg), let image = UIImage(data: data) {
+                    return image
+                }
+            }
+        }
+        guard let url = song.artwork?.url(pixels: 720) else { return nil }
+        return await ImagePipeline.shared.image(url, pixels: 720)
+    }
+
+    nonisolated private static func makeLazy(id: String, song: Song, shape: MotionArtwork.Shape, hash: String) -> MPMediaItemAnimatedArtwork {
         MPMediaItemAnimatedArtwork(artworkID: id) { _, completion in
-            if let previewFile, let data = try? Data(contentsOf: previewFile), let img = PlatformImage(data: data) {
-                completion(img)
-            } else {
-                completion(preview)
+            let reply = Reply(send: completion)
+            Task {
+                reply.send(await previewImage(for: song, shape: shape, hash: hash))
             }
         } videoAssetFileURLRequestHandler: { _, completion in
-            completion(file)
+            let reply = Reply(send: completion)
+            Task {
+                reply.send(await clipFile(for: song, shape: shape, allowBackground: true))
+            }
         }
     }
+
+    /// Los handlers del sistema se llaman exactamente una vez, desde su cola.
+    nonisolated private struct Reply<Value>: @unchecked Sendable {
+        let send: (Value?) -> Void
+    }
+
 }
 #endif

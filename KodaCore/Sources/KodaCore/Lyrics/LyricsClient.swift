@@ -199,22 +199,71 @@ public struct LyricsClient: Sendable {
     }
 }
 
-/// Lyrics already found this session, so reopening the panel or replaying a song is instant.
+/// Lyrics already found, in memory and on disk, so reopening the panel, replaying a song or
+/// opening the app offline shows them at once. The disk copy is what makes downloaded songs
+/// keep their lyrics: the memory cache alone dies with the app.
 private actor LyricsCache {
     private var entries: [String: Lyrics] = [:]
     private var order: [String] = []
+    private var diskEntries: [String: Lyrics] = [:]
+    private var diskOrder: [String] = []
+    private var loaded = false
 
-    subscript(id: String) -> Lyrics? { entries[id] }
+    private static let memoryCap = 60
+    private static let diskCap = 300
+
+    private var fileURL: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appending(path: "Koda")
+            .appending(path: "lyrics-cache-v1.json")
+    }
+
+    private func loadIfNeeded() {
+        guard !loaded else { return }
+        loaded = true
+        guard let data = try? Data(contentsOf: fileURL),
+              let decoded = try? JSONDecoder().decode([String: Lyrics].self, from: data) else { return }
+        diskEntries = decoded
+        diskOrder = Array(decoded.keys)
+    }
+
+    private func save() {
+        let url = fileURL
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if let data = try? JSONEncoder().encode(diskEntries) {
+            try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        }
+    }
+
+    subscript(id: String) -> Lyrics? {
+        loadIfNeeded()
+        if let hit = entries[id] { return hit }
+        guard let stored = diskEntries[id] else { return nil }
+        // Promote to memory like a fresh find.
+        if entries[id] == nil { order.append(id) }
+        entries[id] = stored
+        if order.count > Self.memoryCap { entries[order.removeFirst()] = nil }
+        return stored
+    }
 
     func clear() {
+        loadIfNeeded()
         entries = [:]
         order = []
+        diskEntries = [:]
+        diskOrder = []
+        try? FileManager.default.removeItem(at: fileURL)
     }
 
     func store(_ lyrics: Lyrics, for id: String) {
+        loadIfNeeded()
         if entries[id] == nil { order.append(id) }
         entries[id] = lyrics
-        if order.count > 60 { entries[order.removeFirst()] = nil }
+        if order.count > Self.memoryCap { entries[order.removeFirst()] = nil }
+        if diskEntries[id] == nil { diskOrder.append(id) }
+        diskEntries[id] = lyrics
+        while diskOrder.count > Self.diskCap { diskEntries[diskOrder.removeFirst()] = nil }
+        save()
     }
 }
 
