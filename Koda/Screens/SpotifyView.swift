@@ -148,7 +148,7 @@ struct SpotifyView: View {
 
         Section {
             NavigationLink {
-                SpotifyTrackListView(title: "Me gusta", tracks: catalogue.liked, playback: playback, player: player)
+                SpotifyTrackListView(title: "Me gusta", tracks: catalogue.liked)
             } label: {
                 Label("Me gusta (\(catalogue.liked.count))", systemImage: "heart.fill")
             }
@@ -184,6 +184,13 @@ struct SpotifyView: View {
                     SpotifyTrackRow(track: track)
                 }
                 .buttonStyle(.plain)
+                .contextMenu {
+                    if app.spotifyExternal?.isActive == true, let ext = app.spotifyExternal {
+                        Button("A\u{00f1}adir a la cola del dispositivo", systemImage: "text.badge.plus") {
+                            Task { _ = await ext.addToQueue(track) }
+                        }
+                    }
+                }
             }
         } header: {
             Text("Busqueda")
@@ -221,11 +228,12 @@ struct SpotifyView: View {
     }
 
     private func playOne(_ track: SpotifyTrack) async {
-        message = "Resolviendo en YouTube Music…"
-        if await playback.playTracks([track], player: player) {
-            message = nil
-        } else {
-            message = "Sin version en YouTube para «\(track.title)»."
+        message = "Resolviendo…"
+        do {
+            let ok = try await app.playSpotifyTracks([track])
+            message = ok ? nil : "Sin version en YouTube para «\(track.title)»."
+        } catch {
+            message = error.localizedDescription
         }
     }
 
@@ -305,25 +313,42 @@ private struct SpotifyTrackRow: View {
 struct SpotifyTrackListView: View {
     let title: String
     let tracks: [SpotifyTrack]
-    let playback: SpotifyPlayback
-    let player: Player
+    @Environment(AppModel.self) private var app
+    @State private var fullTracks: [SpotifyTrack]?
     @State private var message: String?
+
+    private var effectiveTracks: [SpotifyTrack] { fullTracks ?? tracks }
+    private var extActive: Bool { app.spotifyExternal?.isActive == true }
 
     var body: some View {
         List {
-            ForEach(Array(tracks.enumerated()), id: \.offset) { index, track in
+            ForEach(Array(effectiveTracks.enumerated()), id: \.offset) { index, track in
                 Button {
                     Task {
                         message = "Resolviendo…"
-                        let ok = await playback.playTracks(tracks, player: player, startIndex: index)
-                        message = ok ? nil : "Sin version en YouTube para esa cancion."
+                        do {
+                            let ok = try await app.playSpotifyTracks(effectiveTracks, startIndex: index)
+                            message = ok ? nil : "Sin version en YouTube para esa cancion."
+                        } catch {
+                            message = error.localizedDescription
+                        }
                     }
                 } label: {
                     SpotifyTrackRow(track: track)
                 }
                 .buttonStyle(.plain)
+                .contextMenu {
+                    if extActive, let ext = app.spotifyExternal {
+                        Button("Reproducir en \(ext.deviceName.isEmpty ? "Spotify" : ext.deviceName)", systemImage: "speaker.wave.2") {
+                            Task { _ = try? await app.playSpotifyTracks(effectiveTracks, startIndex: index) }
+                        }
+                        Button("A\u{00f1}adir a la cola del dispositivo", systemImage: "text.badge.plus") {
+                            Task { _ = await ext.addToQueue(track) }
+                        }
+                    }
+                }
             }
-            if tracks.isEmpty {
+            if effectiveTracks.isEmpty {
                 Text("Nada por aqui todavia.").foregroundStyle(.secondary)
             }
             if let message {
@@ -331,6 +356,17 @@ struct SpotifyTrackListView: View {
             }
         }
         .navigationTitle(title)
+        .task { await loadFull() }
+    }
+
+    /// La lista entera (el catalogo solo trae las primeras 200): al abrir se
+    /// trae completa y se comparte con la estanteria del Home.
+    private func loadFull() async {
+        guard app.spotifyAuth.isConnected else { return }
+        if let all = try? await app.spotifyAPI.likedTracks(maxPages: 0) {
+            fullTracks = all
+            app.spotifyCatalogue.setLiked(all)
+        }
     }
 }
 
@@ -371,18 +407,29 @@ struct SpotifyPlaylistDetailView: View {
             } header: {
                 Text(playlist.name)
             } footer: {
-                if let message { Text(message) }
+                if let message {
+                    Text(message)
+                } else if let total = playlist.trackCount, total != tracks.count, !tracks.isEmpty {
+                    Text("\(tracks.count) de \(total) canciones")
+                }
             }
 
             Section {
                 ForEach(Array(tracks.enumerated()), id: \.offset) { index, track in
                     Button {
-                        Task { await playHere(from: index) }
+                        Task { await playRow(from: index) }
                     } label: {
                         SpotifyTrackRow(track: track)
                     }
                     .buttonStyle(.plain)
                     .disabled(isWorking)
+                    .contextMenu {
+                        if app.spotifyExternal?.isActive == true, let ext = app.spotifyExternal {
+                            Button("A\u{00f1}adir a la cola del dispositivo", systemImage: "text.badge.plus") {
+                                Task { _ = await ext.addToQueue(track) }
+                            }
+                        }
+                    }
                 }
                 if tracks.isEmpty && !isWorking {
                     Text(loadError ?? "Sin pistas en esta playlist.").foregroundStyle(.secondary)
@@ -397,7 +444,7 @@ struct SpotifyPlaylistDetailView: View {
         isWorking = true
         defer { isWorking = false }
         do {
-            tracks = try await app.spotifyAPI.playlistTracks(id: playlist.id)
+            tracks = try await app.spotifyAPI.playlistTracks(id: playlist.id, maxPages: 0)
         } catch {
             if case .http(403, _)? = error as? SpotifyError {
                 loadError = "Spotify no deja listar las pistas de esta playlist con esta app. Puedes reproducirla en un dispositivo con los botones de arriba.\n" + error.localizedDescription
@@ -406,6 +453,19 @@ struct SpotifyPlaylistDetailView: View {
             }
         }
         devices = (try? await app.spotifyAPI.devices()) ?? []
+    }
+
+    /// Fila tocada: si el ecosistema manda, va al dispositivo (contexto+offset); si no, local.
+    private func playRow(from index: Int) async {
+        isWorking = true
+        defer { isWorking = false }
+        message = "Resolviendo…"
+        do {
+            let ok = try await app.playSpotifyTracks(tracks, startIndex: index, contextUri: playlist.uri)
+            message = ok ? nil : "Sin versiones en YouTube para esta playlist."
+        } catch {
+            message = error.localizedDescription
+        }
     }
 
     private func playHere(from index: Int) async {
@@ -429,19 +489,22 @@ struct SpotifyPlaylistDetailView: View {
         isWorking = true
         defer { isWorking = false }
         message = "Descargando el grupo…"
+        app.downloads.beginBatch()
+        defer { app.downloads.endBatch() }
         var allSongs: [Song] = []
         var queuedFresh = 0
         var index = 0
         let step = 25
         while index < tracks.count {
             let slice = Array(tracks[index..<min(index + step, tracks.count)])
-            let songs = await app.spotifyPlayback.resolveQueue(slice)
+            let songs = await app.spotifyPlayback.resolveQueueConcurrent(slice)
             if !songs.isEmpty {
                 queuedFresh += songs.filter { app.downloads.state(of: $0) == .none }.count
                 app.downloads.download(songs)
                 app.downloads.updateStored(songs)
                 allSongs.append(contentsOf: songs)
             }
+            message = "Resueltas \(allSongs.count)/\(tracks.count) · en cola \(queuedFresh)"
             index += step
         }
         guard !allSongs.isEmpty else {
@@ -460,7 +523,9 @@ struct SpotifyPlaylistDetailView: View {
                 }
             }
         }
-        message = queuedFresh > 0 ? "\(queuedFresh) canciones en cola de descarga." : "Esas canciones ya estaban descargadas."
+                let unresolved = tracks.count - allSongs.count
+        message = (queuedFresh > 0 ? "\(queuedFresh) canciones en cola de descarga." : "Esas canciones ya estaban descargadas.")
+            + (unresolved > 0 ? " Sin version en YouTube: \(unresolved)." : "")
     }
 }
 
@@ -571,10 +636,13 @@ struct SpotifyDJCard: View {
 /// carga (sin saltos de layout). Lee el catalogo compartido de AppModel.
 struct SpotifyPlaylistsShelf: View {
     @Environment(AppModel.self) private var app
+    @Environment(Player.self) private var player
+    @State private var note: String?
 
     var body: some View {
         let catalogue = app.spotifyCatalogue
-        Group {
+        VStack(alignment: .leading, spacing: 4) {
+            Group {
             if !catalogue.playlists.isEmpty {
                 ShelfView(title: "Tus playlists de Spotify", strapline: "Spotify Premium") {
                     ForEach(catalogue.playlists) { playlist in
@@ -584,6 +652,16 @@ struct SpotifyPlaylistsShelf: View {
                                       zoom: .spotifyPlaylist(playlist))
                         }
                         .buttonStyle(.plain)
+                        .contextMenu {
+                            if let ext = app.spotifyExternal, ext.isActive {
+                                Button("Reproducir en \(ext.deviceName.isEmpty ? "Spotify" : ext.deviceName)", systemImage: "speaker.wave.2") {
+                                    Task { await playOnExternal(playlist, ext) }
+                                }
+                            }
+                            Button("Reproducir aqui", systemImage: "play.circle.fill") {
+                                Task { await playHereNow(playlist) }
+                            }
+                        }
                     }
                 }
             } else if !catalogue.isLoaded {
@@ -599,6 +677,11 @@ struct SpotifyPlaylistsShelf: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 20)
             }
+            }
+            if let note {
+                Text(note).font(.footnote).foregroundStyle(.secondary)
+                    .padding(.horizontal, 20)
+            }
         }
         .task { await catalogue.refresh() }
     }
@@ -609,35 +692,75 @@ struct SpotifyPlaylistsShelf: View {
         if let detail = playlist.detail, !detail.isEmpty { parts.append(detail) }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
+
+    private func playOnExternal(_ playlist: SpotifyPlaylist, _ ext: SpotifyExternalSessionController) async {
+        do {
+            try await app.sendToDevice(deviceId: ext.deviceId, name: ext.deviceName, contextUri: playlist.uri)
+            note = "Sonando en \(ext.deviceName.isEmpty ? "Spotify" : ext.deviceName)."
+        } catch {
+            note = error.localizedDescription
+        }
+    }
+
+    private func playHereNow(_ playlist: SpotifyPlaylist) async {
+        note = "Resolviendo…"
+        do {
+            let tracks = try await app.spotifyAPI.playlistTracks(id: playlist.id, maxPages: 0)
+            let ok = await app.spotifyPlayback.playTracks(tracks, player: player)
+            note = ok ? nil : "Sin versiones en YouTube para esta playlist."
+        } catch {
+            note = error.localizedDescription
+        }
+    }
 }
 
 /// Tus canciones favoritas de Spotify en el Home: tocar una suena aqui con
 /// el resto de Me gusta en cola, resolviendo en YouTube Music.
 struct SpotifyLikedShelf: View {
     @Environment(AppModel.self) private var app
-    @Environment(Player.self) private var player
+    @State private var note: String?
 
     var body: some View {
         let liked = app.spotifyCatalogue.liked
-        Group {
-            if liked.isEmpty && !app.spotifyCatalogue.isLoaded {
-                ShelfView(title: "Me gusta de Spotify") {
-                    ForEach(0..<4, id: \.self) { _ in
-                        CoverCard(artwork: nil, title: "Cancion", subtitle: "", width: 140)
-                    }
-                }
-                .loadingPlaceholder()
-            } else if !liked.isEmpty {
-                ShelfView(title: "Me gusta de Spotify", strapline: "\(liked.count) canciones") {
-                    ForEach(Array(liked.enumerated()), id: \.offset) { index, track in
-                        Button {
-                            Task { _ = await app.spotifyPlayback.playTracks(liked, player: player, startIndex: index) }
-                        } label: {
-                            CoverCard(artwork: track.artwork, title: track.title, subtitle: track.artistLine, width: 140)
+        VStack(alignment: .leading, spacing: 4) {
+            Group {
+                if liked.isEmpty && !app.spotifyCatalogue.isLoaded {
+                    ShelfView(title: "Me gusta de Spotify") {
+                        ForEach(0..<4, id: \.self) { _ in
+                            CoverCard(artwork: nil, title: "Cancion", subtitle: "", width: 140)
                         }
-                        .buttonStyle(.plain)
+                    }
+                    .loadingPlaceholder()
+                } else if !liked.isEmpty {
+                    ShelfView(title: "Me gusta de Spotify", strapline: "\(liked.count) canciones") {
+                        ForEach(Array(liked.enumerated()), id: \.offset) { index, track in
+                            Button {
+                                Task {
+                                    do {
+                                        _ = try await app.playSpotifyTracks(liked, startIndex: index)
+                                        note = nil
+                                    } catch {
+                                        note = error.localizedDescription
+                                    }
+                                }
+                            } label: {
+                                CoverCard(artwork: track.artwork, title: track.title, subtitle: track.artistLine, width: 140)
+                            }
+                            .buttonStyle(.plain)
+                            .contextMenu {
+                                if app.spotifyExternal?.isActive == true, let ext = app.spotifyExternal {
+                                    Button("A\u{00f1}adir a la cola del dispositivo", systemImage: "text.badge.plus") {
+                                        Task { _ = await ext.addToQueue(track) }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
+            }
+            if let note {
+                Text(note).font(.footnote).foregroundStyle(.secondary)
+                    .padding(.horizontal, 20)
             }
         }
         .task { await app.spotifyCatalogue.refresh() }
@@ -647,29 +770,49 @@ struct SpotifyLikedShelf: View {
 /// Lo escuchado ultimamente en Spotify (tambien en Alexa/Connect), en el Home.
 struct SpotifyRecentShelf: View {
     @Environment(AppModel.self) private var app
-    @Environment(Player.self) private var player
+    @State private var note: String?
 
     var body: some View {
         let recent = app.spotifyCatalogue.recent
-        Group {
-            if recent.isEmpty && !app.spotifyCatalogue.isLoaded {
-                ShelfView(title: "Escuchado en Spotify") {
-                    ForEach(0..<4, id: \.self) { _ in
-                        CoverCard(artwork: nil, title: "Cancion", subtitle: "", width: 140)
-                    }
-                }
-                .loadingPlaceholder()
-            } else if !recent.isEmpty {
-                ShelfView(title: "Escuchado en Spotify") {
-                    ForEach(Array(recent.enumerated()), id: \.offset) { index, track in
-                        Button {
-                            Task { _ = await app.spotifyPlayback.playTracks(recent, player: player, startIndex: index) }
-                        } label: {
-                            CoverCard(artwork: track.artwork, title: track.title, subtitle: track.artistLine, width: 140)
+        VStack(alignment: .leading, spacing: 4) {
+            Group {
+                if recent.isEmpty && !app.spotifyCatalogue.isLoaded {
+                    ShelfView(title: "Escuchado en Spotify") {
+                        ForEach(0..<4, id: \.self) { _ in
+                            CoverCard(artwork: nil, title: "Cancion", subtitle: "", width: 140)
                         }
-                        .buttonStyle(.plain)
+                    }
+                    .loadingPlaceholder()
+                } else if !recent.isEmpty {
+                    ShelfView(title: "Escuchado en Spotify") {
+                        ForEach(Array(recent.enumerated()), id: \.offset) { index, track in
+                            Button {
+                                Task {
+                                    do {
+                                        _ = try await app.playSpotifyTracks(recent, startIndex: index)
+                                        note = nil
+                                    } catch {
+                                        note = error.localizedDescription
+                                    }
+                                }
+                            } label: {
+                                CoverCard(artwork: track.artwork, title: track.title, subtitle: track.artistLine, width: 140)
+                            }
+                            .buttonStyle(.plain)
+                            .contextMenu {
+                                if app.spotifyExternal?.isActive == true, let ext = app.spotifyExternal {
+                                    Button("A\u{00f1}adir a la cola del dispositivo", systemImage: "text.badge.plus") {
+                                        Task { _ = await ext.addToQueue(track) }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
+            }
+            if let note {
+                Text(note).font(.footnote).foregroundStyle(.secondary)
+                    .padding(.horizontal, 20)
             }
         }
         .task { await app.spotifyCatalogue.refresh() }

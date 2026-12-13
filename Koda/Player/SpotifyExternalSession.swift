@@ -95,6 +95,20 @@ final class SpotifyExternalSessionController {
         startPolling()
     }
 
+    /// Ya mandando a este mismo aparato: refrescar sin resetear la sesion
+    /// (sin flicker de portada/cola/like y sin perder lo ya cargado).
+    func adopt(deviceId: String, name: String = "") {
+        if isActive && self.deviceId == deviceId {
+            if !name.isEmpty { deviceName = name }
+            refresh()
+            if queueWanted {
+                Task { await refreshQueue() }
+            }
+        } else {
+            begin(deviceId: deviceId, name: name)
+        }
+    }
+
     /// Deja de reflejar. Con `pauseDevice`, tambien pausa el aparato (al volver a Koda).
     func stop(pauseDevice: Bool = false) {
         guard isActive else { return }
@@ -381,6 +395,23 @@ final class SpotifyExternalSessionController {
             if sessionGeneration == generation {
                 queueNote = error.localizedDescription
             }
+        }
+    }
+
+    /// Añade una cancion del catalogo al final de la cola del dispositivo.
+    @discardableResult
+    func addToQueue(_ track: SpotifyTrack) async -> Bool {
+        guard isActive, !deviceId.isEmpty else { return false }
+        let generation = sessionGeneration
+        let target = deviceId
+        do {
+            try await api.addToQueue(deviceId: target, uri: track.uri)
+            guard isActive, sessionGeneration == generation else { return false }
+            await refreshQueue()
+            return true
+        } catch {
+            if sessionGeneration == generation { queueNote = error.localizedDescription }
+            return false
         }
     }
 

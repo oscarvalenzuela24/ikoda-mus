@@ -24,6 +24,8 @@ public final class Downloads {
     /// Songs asked for since nothing was last on its way, and how many of those have arrived:
     /// "3 of 12" for the Live Activity.
     private var batchTotal = 0
+    /// Un lote abierto (descarga de playlist por trozos) no reinicia los contadores.
+    @ObservationIgnored private var batchOpen = false
     private var batchFinished = 0
 
     /// How a run of downloads is coming along.
@@ -142,12 +144,21 @@ public final class Downloads {
 
     // MARK: Changing
 
+    /// Abre un lote: los `download` siguientes suman al mismo total (sin reinicio entre trozos).
+    public func beginBatch() {
+        batchOpen = true
+    }
+
+    public func endBatch() {
+        batchOpen = false
+    }
+
     public func download(_ songs: [Song]) {
         var seen = Set<String>()
         let fresh = songs.filter { state(of: $0) == .none && seen.insert($0.id).inserted }
         guard !fresh.isEmpty else { return }
         // A new run starts counting from nothing.
-        if progress == nil {
+        if progress == nil && !batchOpen {
             batchTotal = 0
             batchFinished = 0
         }

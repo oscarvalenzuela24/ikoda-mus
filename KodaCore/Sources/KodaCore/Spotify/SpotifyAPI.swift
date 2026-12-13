@@ -217,10 +217,13 @@ public final class SpotifyAPIClient {
 
     // MARK: Catalogo
 
-    public func myPlaylists(maxPages: Int = 4) async throws -> [SpotifyPlaylist] {
+    public func myPlaylists(maxPages: Int = 20) async throws -> [SpotifyPlaylist] {
         var out: [SpotifyPlaylist] = []
         var offset = 0
-        for _ in 0..<maxPages {
+        var pages = 0
+        let pageLimit = maxPages <= 0 ? 1000 : maxPages
+        while pages < pageLimit {
+            pages += 1
             let obj = try await request("/me/playlists?limit=50&offset=\(offset)")
             let items = (obj["items"] as? [[String: Any]]) ?? []
             for p in items {
@@ -237,10 +240,14 @@ public final class SpotifyAPIClient {
         return out
     }
 
+    /// `maxPages <= 0` = todos los Me gusta (solo lo pide la lista completa; el catalogo usa 4).
     public func likedTracks(maxPages: Int = 4) async throws -> [SpotifyTrack] {
         var tracks: [SpotifyTrack] = []
         var offset = 0
-        for _ in 0..<maxPages {
+        var pages = 0
+        let pageLimit = maxPages <= 0 ? 1000 : maxPages
+        while pages < pageLimit {
+            pages += 1
             let obj = try await request("/me/tracks?limit=50&offset=\(offset)")
             let items = (obj["items"] as? [[String: Any]]) ?? []
             for it in items {
@@ -259,10 +266,14 @@ public final class SpotifyAPIClient {
         return items.compactMap { Self.parseTrack($0["track"] as? [String: Any]) }
     }
 
-    public func playlistTracks(id: String, maxPages: Int = 4) async throws -> [SpotifyTrack] {
+    /// `maxPages <= 0` = todas las paginas (la lista completa, no 400).
+    public func playlistTracks(id: String, maxPages: Int = 0) async throws -> [SpotifyTrack] {
         var tracks: [SpotifyTrack] = []
         var offset = 0
-        for _ in 0..<maxPages {
+        var pages = 0
+        let pageLimit = maxPages <= 0 ? 1000 : maxPages
+        while pages < pageLimit {
+            pages += 1
             // Feb-2026: /playlists/{id}/tracks fue ELIMINADO (devuelve 403 pelado);
             // el sucesor es /items y el campo paso de track a item. Se aceptan
             // ambos nombres por si la API vieja responde en cuentas antiguas.

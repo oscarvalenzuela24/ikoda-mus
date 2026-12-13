@@ -351,25 +351,42 @@ final class AppModel {
 
     /// Open Now Playing on one of its panels.
     /// Manda una reproduccion concreta a un dispositivo y la refleja aqui.
-    func sendToDevice(deviceId: String, name: String? = nil, uris: [String]? = nil, contextUri: String? = nil, positionMs: Int? = nil) async throws {
-        spotifyDJ?.stop()
-        try await spotifyAPI.play(deviceId: deviceId, uris: uris, contextUri: contextUri, positionMs: positionMs)
-        spotifyExternal?.begin(deviceId: deviceId, name: name ?? "")
+    func sendToDevice(deviceId: String, name: String? = nil, uris: [String]? = nil, contextUri: String? = nil, offsetUri: String? = nil, positionMs: Int? = nil) async throws {
+        try await spotifyAPI.play(deviceId: deviceId, uris: uris, contextUri: contextUri, offsetUri: offsetUri, positionMs: positionMs)
+        spotifyExternal?.adopt(deviceId: deviceId, name: name ?? "")
     }
 
     /// Transfiere la sesion de Spotify a un dispositivo (mus: PUT /me/player)
     /// y la refleja aqui.
     func transferToDevice(deviceId: String, name: String? = nil) async throws {
-        spotifyDJ?.stop()
         try await spotifyAPI.transfer(deviceIds: [deviceId], play: true)
-        spotifyExternal?.begin(deviceId: deviceId, name: name ?? "")
+        spotifyExternal?.adopt(deviceId: deviceId, name: name ?? "")
     }
 
     /// DJ en un dispositivo Spotify (Alexa/app): refleja la sesion aqui.
     func playDJOnDevice(_ device: SpotifyDevice) async throws {
-        spotifyDJ?.stop()
         try await spotifyPlayback.playDJ(onDevice: device.id, player: player)
-        spotifyExternal?.begin(deviceId: device.id, name: device.name)
+        spotifyExternal?.adopt(deviceId: device.id, name: device.name)
+    }
+
+    /// Destino elegido por el toque: con la sesion externa activa manda alla
+    /// (contexto+offset en playlists, uris desde el toque en listas, tope 100
+    /// como mus); sin externo, el camino local de siempre. Los botones que
+    /// dicen "aqui"/"sin voz" NO pasan por aqui (intencion local explicita).
+    /// Si el envio REST falla se propaga el error, sin caer a local (mus).
+    @discardableResult
+    func playSpotifyTracks(_ tracks: [SpotifyTrack], startIndex: Int = 0, contextUri: String? = nil) async throws -> Bool {
+        if let ext = spotifyExternal, ext.isActive, !ext.deviceId.isEmpty, spotifyDJ?.isActive != true {
+            if let contextUri, tracks.indices.contains(startIndex) {
+                try await sendToDevice(deviceId: ext.deviceId, name: ext.deviceName, contextUri: contextUri, offsetUri: tracks[startIndex].uri)
+            } else {
+                let uris = Array(tracks.dropFirst(max(0, startIndex)).prefix(100)).map(\.uri)
+                guard !uris.isEmpty else { return false }
+                try await sendToDevice(deviceId: ext.deviceId, name: ext.deviceName, uris: uris)
+            }
+            return true
+        }
+        return await spotifyPlayback.playTracks(tracks, player: player, startIndex: startIndex)
     }
 
     /// Al volver a la app: si Spotify ya suena fuera, se adopta en el reproductor.

@@ -33,6 +33,11 @@ public final class SpotifyCatalogue {
         self.api = api
     }
 
+    /// La lista completa de Me gusta (recien traida entera) se comparte tal cual.
+    public func setLiked(_ tracks: [SpotifyTrack]) {
+        liked = tracks
+    }
+
     /// Cuenta cambiada (desconectar/conectar): fuera lo anterior y el TTL.
     public func invalidate() {
         loadGeneration += 1

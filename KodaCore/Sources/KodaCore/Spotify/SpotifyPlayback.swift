@@ -59,6 +59,36 @@ public final class SpotifyPlayback {
         return nil
     }
 
+    /// Como `resolveQueue` pero con hasta `concurrency` resoluciones en vuelo
+    /// (solo el camino de descargas): el orden se conserva por indice y la
+    /// cache se guarda en el actor. La ruta de reproduccion sigue secuencial.
+    public func resolveQueueConcurrent(_ tracks: [SpotifyTrack], concurrency: Int = 4) async -> [Song] {
+        var songsByIndex: [Int: Song] = [:]
+        var nextIndex = 0
+        await withTaskGroup(of: (Int, Song?).self) { group in
+            var inFlight = 0
+            func fill() {
+                while inFlight < concurrency, nextIndex < tracks.count {
+                    let index = nextIndex
+                    nextIndex += 1
+                    inFlight += 1
+                    let track = tracks[index]
+                    group.addTask { [weak self] in
+                        guard let self else { return (index, nil) }
+                        return (index, await self.resolve(track))
+                    }
+                }
+            }
+            fill()
+            while let result = await group.next() {
+                inFlight -= 1
+                if let song = result.1 { songsByIndex[result.0] = song }
+                fill()
+            }
+        }
+        return tracks.indices.compactMap { songsByIndex[$0] }
+    }
+
     /// Resuelve una lista entera en orden, saltando las que no tengan version.
     public func resolveQueue(_ tracks: [SpotifyTrack]) async -> [Song] {
         await resolveQueue(tracks, shouldContinue: { true })
@@ -120,7 +150,8 @@ public final class SpotifyPlayback {
 
     /// Las pistas de la sesion del DJ oficial.
     public func djTracks() async throws -> [SpotifyTrack] {
-        try await api.playlistTracks(id: Self.djPlaylistId)
+        // Solo se usan las primeras 60: con una pagina basta.
+        try await api.playlistTracks(id: Self.djPlaylistId, maxPages: 1)
     }
 
     /// DJ aqui: la sesion oficial suena en el motor de Koda; empieza con la
