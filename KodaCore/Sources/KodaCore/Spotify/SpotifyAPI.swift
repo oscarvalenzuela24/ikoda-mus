@@ -49,7 +49,7 @@ public final class SpotifyAPIClient {
             if code == 204 { return [:] }
             let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
             guard (200..<300).contains(code) else {
-                let msg = ((obj["error"] as? [String: Any])?[\"message\"] as? String) ?? "HTTP \(code)"
+                let msg = ((obj["error"] as? [String: Any])?["message"] as? String) ?? "HTTP \(code)"
                 throw SpotifyError.http(code, msg)
             }
             return obj
