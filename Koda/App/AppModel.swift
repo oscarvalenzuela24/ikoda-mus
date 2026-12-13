@@ -177,7 +177,7 @@ final class AppModel {
                 _ = await ImagePipeline.shared.image(artwork.url(pixels: 600), pixels: 600)
             }
         })
-        player.onSongStarted = { [library, videos, spotifyDJController, externalController] song in
+        player.onSongStarted = { [library, videos, weak spotifyDJController, weak externalController] song in
             // Koda suena: fuera cede la escena al momento (el DJ web para, y
             // la sesion externa se pausa en su dispositivo para no duplicar).
             spotifyDJController?.stop()
@@ -186,7 +186,7 @@ final class AppModel {
             videos.pause()
             if settings.savesListeningHistory { library.recordPlay(song) }
         }
-        videos.onWatch = { [library, spotifyDJController, externalController] video in
+        videos.onWatch = { [library, weak spotifyDJController, weak externalController] video in
             spotifyDJController?.stop()
             externalController?.stop(pauseDevice: true)
             if settings.savesListeningHistory { library.recordWatch(video) }
@@ -357,8 +357,9 @@ final class AppModel {
 
     /// DJ en un dispositivo Spotify (Alexa/app): refleja la sesion aqui.
     func playDJOnDevice(_ device: SpotifyDevice) async throws {
-        spotifyExternal?.begin(deviceId: device.id, name: device.name)
+        spotifyDJ?.stop()
         try await spotifyPlayback.playDJ(onDevice: device.id, player: player)
+        spotifyExternal?.begin(deviceId: device.id, name: device.name)
     }
 
     /// Al volver a la app: si Spotify ya suena fuera, se adopta en el reproductor.
@@ -378,7 +379,7 @@ final class AppModel {
     /// Lyrics or the queue: beside the page on the Mac (the same one again closes it), in Now
     /// Playing on the iPhone.
     func toggleLyricsOrQueue(_ panel: MacSidePanel) {
-        guard player.current != nil else { return }
+        guard player.current != nil || nowPlayingExternalActive else { return }
         if Platform.isMac {
             sidePanel = sidePanel == panel ? nil : panel
         } else {

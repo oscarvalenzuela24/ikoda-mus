@@ -15,6 +15,9 @@ private struct SpotifyTokens: Codable, Sendable {
     var access: String
     var refresh: String
     var expiresAt: Date
+    /// El Client ID con el que se autorizo: viaja con el token para que una
+    /// reinstalacion (UserDefaults borrado, Keychain vivo) no lo huérfane.
+    var clientId: String?
 }
 
 private struct SpotifyTokenResponse: Decodable {
@@ -83,10 +86,20 @@ public final class SpotifyAuth {
 
     public var clientId: String = UserDefaults.standard.string(forKey: Keys.clientId) ?? "" {
         didSet {
+            // Siempre persistir el valor ya recortado (antes el recorte hacia
+            // return y el ID pegado con espacios nunca se guardaba).
             let trimmed = clientId.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed != clientId { clientId = trimmed; return }
-            UserDefaults.standard.set(clientId, forKey: Keys.clientId)
+            if trimmed != clientId { clientId = trimmed }
+            UserDefaults.standard.set(trimmed, forKey: Keys.clientId)
         }
+    }
+
+    /// Conectado pero sin Client ID que valga (reinstalacion o registro viejo):
+    /// la UI muestra el campo para pegarlo sin desconectar.
+    public var needsClientId: Bool {
+        isConnected
+            && (tokens?.clientId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            && clientId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// True mientras hay un login en curso: la UI deshabilita el boton y
@@ -118,6 +131,12 @@ public final class SpotifyAuth {
         self.directory = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         self.tokens = Self.loadTokens(service: Self.service, fallback: fallbackFile)
         self.isConnected = tokens != nil
+        // El registro manda: si trae su Client ID (o el guardado no trae),
+        // se restaura y se persiste explicitamente (didSet no corre en init).
+        if let bound = tokens?.clientId?.trimmingCharacters(in: .whitespacesAndNewlines), !bound.isEmpty {
+            clientId = bound
+            UserDefaults.standard.set(bound, forKey: Keys.clientId)
+        }
     }
 
     public func connect() async throws {
@@ -191,7 +210,7 @@ public final class SpotifyAuth {
         guard let refresh = resp.refresh_token, !refresh.isEmpty else {
             throw SpotifyError.http(200, "Spotify no devolvio refresh token")
         }
-        let newTokens = SpotifyTokens(access: resp.access_token, refresh: refresh, expiresAt: Date().addingTimeInterval(resp.expires_in ?? 3600))
+        let newTokens = SpotifyTokens(access: resp.access_token, refresh: refresh, expiresAt: Date().addingTimeInterval(resp.expires_in ?? 3600), clientId: clientId)
         guard generation == authGeneration else { throw SpotifyError.cancelled }
         tokens = newTokens
         saveTokens(newTokens)
@@ -220,7 +239,10 @@ public final class SpotifyAuth {
         }
         let generation = authGeneration
         let refreshTokenValue = current.refresh
-        let clientId = self.clientId.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Manda el Client ID ligado al registro; el del campo es respaldo (registros viejos).
+        let boundId = (current.clientId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let clientId = boundId.isEmpty ? self.clientId.trimmingCharacters(in: .whitespacesAndNewlines) : boundId
+        guard !clientId.isEmpty else { throw SpotifyError.missingClientId }
         let task = Task<String, Error> {
             let resp = try await self.tokenRequest([
                 "grant_type": "refresh_token",
@@ -232,6 +254,7 @@ public final class SpotifyAuth {
             updated.access = resp.access_token
             updated.expiresAt = Date().addingTimeInterval(resp.expires_in ?? 3600)
             if let rotated = resp.refresh_token, !rotated.isEmpty { updated.refresh = rotated }
+            if updated.clientId?.isEmpty ?? true { updated.clientId = clientId }
             self.tokens = updated
             self.saveTokens(updated)
             return updated.access
@@ -243,8 +266,10 @@ public final class SpotifyAuth {
             return value
         } catch {
             refreshInFlight = nil
-            // Refresh muerto (invalid_grant): la cuenta ya no vale, a desconectar.
-            if case .http(_, let detail)? = error as? SpotifyError, detail.contains("invalid_grant") {
+            // Refresh muerto o pareja invalida (invalid_grant/invalid_client):
+            // la cuenta ya no vale tal cual, a desconectar para reconectar limpio.
+            if case .http(_, let detail)? = error as? SpotifyError,
+               detail.contains("invalid_grant") || detail.contains("invalid_client") {
                 disconnect()
             }
             throw error
@@ -264,6 +289,7 @@ public final class SpotifyAuth {
     private func tokenRequest(_ form: [String: String]) async throws -> SpotifyTokenResponse {
         var req = URLRequest(url: URL(string: "https://accounts.spotify.com/api/token")!)
         req.httpMethod = "POST"
+        req.timeoutInterval = 20
         req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         let body = form.map { "\($0.key)=\($0.value.addingPercentEncoding(withAllowedCharacters: Self.strictAllowed) ?? $0.value)" }
             .joined(separator: "&")

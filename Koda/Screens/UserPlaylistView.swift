@@ -441,7 +441,7 @@ struct AddToPlaylistSheet: View {
                     .buttonStyle(.plain)
                 }
                 if !library.userPlaylists.isEmpty {
-                    Section(signedIn ? "In Koda" : "Your Playlists") {
+                    Section(signedIn ? "In mus" : "Your Playlists") {
                         ForEach(library.userPlaylists) { playlist in
                             kodaRow(playlist)
                         }

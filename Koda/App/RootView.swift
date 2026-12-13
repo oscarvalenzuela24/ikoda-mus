@@ -110,10 +110,9 @@ struct RootView: View {
         // blurs content progressively instead. It applies to every scroll view below here.
         // La webview del DJ vive aqui, invisible pero siempre en jerarquia:
         // fuera del arbol iOS la suspende y el audio se corta.
-        .background {
+        .overlay {
             if let dj = model.spotifyDJ, dj.hasWebView {
                 SpotifyDJWebHost(controller: dj)
-                    .frame(width: 1, height: 1)
                     .opacity(0.01)
                     .allowsHitTesting(false)
             }
@@ -130,8 +129,11 @@ struct RootView: View {
                 }
             } else if let ext = model.spotifyExternal, ext.isActive {
                 SpotifyExternalMiniBar(controller: ext)
+                    .matchedTransitionSource(id: "player", in: playerTransition)
+                    .onTapGesture { showsNowPlaying = true }
             } else if let dj = model.spotifyDJ, dj.isActive {
                 SpotifyDJMiniBar(controller: dj)
+                    .matchedTransitionSource(id: "player", in: playerTransition)
             } else {
                 MiniPlayer { showsNowPlaying = true }
                     .matchedTransitionSource(id: "player", in: playerTransition)
@@ -172,7 +174,7 @@ struct RootView: View {
         .onOpenURL { url in
             // El callback de OAuth de Spotify lo intercepta su sesion; si llega aqui, no es un enlace.
             guard url.scheme != "koda-spotify" else { return }
-            if !model.open(url) { model.linkError = "Koda can open links to YouTube and YouTube Music: songs, videos, albums, playlists, artists and channels." }
+            if !model.open(url) { model.linkError = "mus can open links to YouTube and YouTube Music: songs, videos, albums, playlists, artists and channels." }
         }
         .alert("Couldn't Open Link", isPresented: Binding(get: { model.linkError != nil }, set: { if !$0 { model.linkError = nil } })) {
             Button("OK", role: .cancel) {}

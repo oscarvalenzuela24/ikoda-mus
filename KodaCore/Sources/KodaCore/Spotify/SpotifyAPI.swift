@@ -171,7 +171,7 @@ public final class SpotifyAPIClient {
         let currently = Self.parseTrack(currentlyRaw.flatMap { ($0["item"] as? [String: Any]) ?? $0 })
         let rawQueue = (obj["queue"] as? [[String: Any]]) ?? []
         let tracks = rawQueue.compactMap { Self.parseTrack(($0["item"] as? [String: Any]) ?? ($0["track"] as? [String: Any]) ?? $0) }
-        return SpotifyQueueState(currentlyPlaying: currently, queue: tracks, isPlaying: obj["is_playing"] as? Bool ?? false)
+        return SpotifyQueueState(currentlyPlaying: currently, queue: tracks)
     }
 
     /// Volumen del dispositivo (mus: PUT /me/player/volume, con debounce en el llamante).

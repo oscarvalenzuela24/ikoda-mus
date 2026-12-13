@@ -103,12 +103,10 @@ public struct SpotifyPlaybackState: Sendable {
 public struct SpotifyQueueState: Sendable {
     public var currentlyPlaying: SpotifyTrack?
     public var queue: [SpotifyTrack]
-    public var isPlaying: Bool
 
-    public init(currentlyPlaying: SpotifyTrack? = nil, queue: [SpotifyTrack] = [], isPlaying: Bool = false) {
+    public init(currentlyPlaying: SpotifyTrack? = nil, queue: [SpotifyTrack] = []) {
         self.currentlyPlaying = currentlyPlaying
         self.queue = queue
-        self.isPlaying = isPlaying
     }
 }
 

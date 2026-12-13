@@ -99,9 +99,6 @@ struct QueuePanel: View {
             await ext.refreshQueue()
         }
         .onDisappear { ext.setQueueWanted(false) }
-        .onChange(of: ext.trackId) { _, _ in
-            Task { await ext.refreshQueue() }
-        }
     }
 
     private var localBody: some View {

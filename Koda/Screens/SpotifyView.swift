@@ -87,6 +87,18 @@ struct SpotifyView: View {
             Text("Cuenta")
         }
 
+        if auth.needsClientId {
+            Section {
+                TextField("Client ID de tu app de Spotify", text: Bindable(auth).clientId)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+            } header: {
+                Text("Falta el Client ID")
+            } footer: {
+                Text("Pega el mismo Client ID de la app con la que conectaste: el proximo refresco lo guardara junto a tu sesion y dejara de fallar.")
+            }
+        }
+
         Section {
             Button {
                 Task { await playWebDJ() }
@@ -108,7 +120,7 @@ struct SpotifyView: View {
         } header: {
             Text("DJ")
         } footer: {
-            Text(isLoading ? "Trabajando…" : "La sesion oficial del DJ de Spotify, sonando en el motor de Koda o en el dispositivo elegido.")
+            Text(isLoading ? "Trabajando…" : "La sesion oficial del DJ de Spotify, sonando en el motor de mus o en el dispositivo elegido.")
         }
 
         Section {
@@ -479,7 +491,7 @@ struct SpotifyDJCard: View {
                         Text(dj?.isActive == true ? "DJ sonando aqui" : "DJ de Spotify").font(.headline)
                         Text(dj?.isActive == true
                              ? "\(dj?.stateTitle ?? "") — \(dj?.stateArtist ?? "")"
-                             : "Con voz, aqui en Koda")
+                             : "Con voz, aqui en mus")
                             .font(.subheadline).foregroundStyle(.secondary)
                     }
                     Spacer()
@@ -660,21 +672,22 @@ struct SpotifyDevicesSheet: View {
     @State private var isWorking = false
 
     private var localTrackId: String? { app.spotifyPlayback.spotifyTrackID(for: player.current) }
+    private var ext: SpotifyExternalSessionController? { app.spotifyExternal?.isActive == true ? app.spotifyExternal : nil }
 
     var body: some View {
         NavigationStack {
             List {
                 Section {
                     Button {
-                        if let ext = app.spotifyExternal, ext.isActive {
+                        if let ext {
                             ext.stop(pauseDevice: true)
                             player.resume()
                         }
                         dismiss()
                     } label: {
-                        deviceRow(icon: "iphone", title: "Este iPhone (Koda)",
-                                  subtitle: player.current.map { "\($0.title) — \($0.artistLine)" } ?? "Nada sonando en Koda",
-                                  badge: player.wantsToPlay && app.spotifyExternal?.isActive != true && app.spotifyDJ?.isActive != true ? "SONANDO" : nil)
+                        deviceRow(icon: "iphone", title: "Este iPhone (mus)",
+                                  subtitle: player.current.map { "\($0.title) — \($0.artistLine)" } ?? "Nada sonando en mus",
+                                  badge: player.wantsToPlay && ext == nil && app.spotifyDJ?.isActive != true ? "SONANDO" : nil)
                     }
                     .buttonStyle(.plain)
                     if let dj = app.spotifyDJ, dj.isActive {
@@ -690,7 +703,7 @@ struct SpotifyDevicesSheet: View {
                                 .font(.caption.weight(.semibold))
                         }
                     }
-                    if let ext = app.spotifyExternal, ext.isActive {
+                    if let ext {
                         HStack(spacing: 12) {
                             Image(systemName: "speaker.wave.2").foregroundStyle(.secondary)
                             VStack(alignment: .leading, spacing: 2) {
@@ -714,21 +727,7 @@ struct SpotifyDevicesSheet: View {
                     Text("Escuchar en")
                 }
 
-                if let ext = app.spotifyExternal, ext.isActive {
-                    Section {
-                        HStack(spacing: 12) {
-                            Image(systemName: "dot.radiowaves.left.and.right").foregroundStyle(.secondary)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(ext.deviceName.isEmpty ? "Dispositivo Spotify" : ext.deviceName).lineLimit(1)
-                                Text("\(ext.stateTitle) — \(ext.stateArtist)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                            }
-                            Spacer()
-                            Text(ext.isPaused ? "PAUSADO" : "SONANDO").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
-                        }
-                    } header: {
-                        Text("Spotify ahora")
-                    }
-                } else if let spot = spotifyNow {
+                if ext == nil, let spot = spotifyNow {
                     Section {
                         HStack(spacing: 12) {
                             Image(systemName: "dot.radiowaves.left.and.right").foregroundStyle(.secondary)

@@ -36,8 +36,8 @@ final class UpdateCenter {
     @ObservationIgnored var beforeRelaunch: (() -> Void)?
 
     /// The repository Koda is released from.
-    static let releases = URL(string: "https://github.com/Ivorisnoob/iKoda/releases")!
-    private static let feed = URL(string: "https://api.github.com/repos/Ivorisnoob/iKoda/releases/latest")!
+    static let releases = URL(string: "https://github.com/oscarvalenzuela24/ikoda-mus/releases")!
+    private static let feed = URL(string: "https://api.github.com/repos/oscarvalenzuela24/ikoda-mus/releases/latest")!
 
     private enum Keys {
         static let automatic = "koda.updates.automatic"
@@ -94,7 +94,7 @@ final class UpdateCenter {
             }
         } catch {
             // A check made on its own fails quietly and is tried again next hour.
-            phase = asked ? .failed("Koda couldn't reach GitHub to check for updates. Check your connection and try again.") : .idle
+            phase = asked ? .failed("mus couldn't reach GitHub to check for updates. Check your connection and try again.") : .idle
         }
     }
 
@@ -124,7 +124,7 @@ final class UpdateCenter {
     private static func latest() async throws -> AppRelease? {
         var request = URLRequest(url: feed, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        request.setValue("Koda", forHTTPHeaderField: "User-Agent")
+        request.setValue("mus", forHTTPHeaderField: "User-Agent")
         let (data, response) = try await URLSession(configuration: .ephemeral).data(for: request)
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         // No release published yet.

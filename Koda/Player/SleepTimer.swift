@@ -45,7 +45,12 @@ final class SleepTimer {
         cancel()
         mode = .endOfSong
         if let external, external.isActive {
-            // Sin item local que termine: se vigila la posicion externa.
+            // Sin item local que termine: se vigila la posicion externa con
+            // ancla en la pista armada (el sondeo puede saltar el final al
+            // avanzar el dispositivo a la siguiente cancion).
+            var lastTrackId = external.trackId
+            var lastPosition = external.position()
+            var lastDuration = external.durationSec
             task = Task { [weak self] in
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(1))
@@ -54,11 +59,20 @@ final class SleepTimer {
                         self.mode = .off
                         return
                     }
+                    let nearEnd = lastDuration > 0 && lastPosition >= lastDuration - 2
                     if !ext.isPaused, ext.durationSec > 0, ext.position() >= ext.durationSec - 0.5 {
                         ext.pauseFromUI()
                         self.mode = .off
                         return
                     }
+                    if ext.trackId != lastTrackId, nearEnd {
+                        ext.pauseFromUI()
+                        self.mode = .off
+                        return
+                    }
+                    lastTrackId = ext.trackId
+                    lastPosition = ext.position()
+                    lastDuration = ext.durationSec
                 }
             }
             return

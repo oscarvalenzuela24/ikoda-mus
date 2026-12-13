@@ -595,7 +595,7 @@ struct MixHero: View {
         ]
     }
     private var caption: String {
-        guard mix.isPersonal else { return "Trending songs to get Koda to know you" }
+        guard mix.isPersonal else { return "Trending songs to get mus to know you" }
         switch mix.artists.count {
         case 0: return "Made from what you play"
         case 1: return "\(mix.artists[0]) and more"

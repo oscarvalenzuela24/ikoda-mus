@@ -39,7 +39,7 @@ struct KodaApp: App {
             SidebarCommands()
             #endif
         }
-        .onChange(of: scenePhase) { _, phase in
+        .onChange(of: scenePhase, initial: true) { _, phase in
             #if os(iOS)
             SmartCropLoader.setBackgrounded(phase != .active)
             #endif
@@ -109,7 +109,7 @@ extension KodaApp {
     /// One window is the whole app on the Mac (a second would play over the first): a Window
     /// scene, which the Window menu lists as Koda and brings back once closed, as Music's is.
     private var mainWindow: some Scene {
-        Window("Koda", id: "main") { mainContent }
+        Window("mus", id: "main") { mainContent }
     }
     #else
     private var mainWindow: some Scene {

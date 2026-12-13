@@ -47,6 +47,9 @@ final class SpotifyWebDJController {
     private var sdkDeviceId: String?
     private var readyContinuation: CheckedContinuation<String, Error>?
     private var tokenForceRefresh = false
+    private var supplyChain: Task<Void, Never>?
+    private var authRetries = 0
+    private var activateContinuation: CheckedContinuation<Void, Never>?
     private var pollTask: Task<Void, Never>?
     private var playbackFailures = 0
 
@@ -112,7 +115,9 @@ final class SpotifyWebDJController {
         externalSession?.stop(pauseDevice: true)
         _ = webViewOrCreate()
         do {
-            let deviceId = try await waitForReady(timeout: 15)
+            _ = try await auth.accessToken()
+            guard startGeneration == generation else { return }
+            let deviceId = try await waitForReady(timeout: 15, generation: generation)
             guard startGeneration == generation else { return }
             _ = await evaluate("window.__musShouldSound = true")
             await activate()
@@ -141,8 +146,8 @@ final class SpotifyWebDJController {
             if startGeneration == generation {
                 player.externalCommandHandler = nil
                 player.externalSessionOwnsNowPlaying = false
+                lastError = error.localizedDescription
             }
-            lastError = error.localizedDescription
         }
     }
 
@@ -151,6 +156,14 @@ final class SpotifyWebDJController {
         startGeneration += 1
         guard isActive || isStarting else { return }
         isActive = false
+        if let pending = readyContinuation {
+            readyContinuation = nil
+            pending.resume(throwing: SpotifyError.cancelled)
+        }
+        if let pending = activateContinuation {
+            activateContinuation = nil
+            pending.resume()
+        }
         pollTask?.cancel()
         pollTask = nil
         Task { _ = await evaluate("window.__musShouldSound = false; window.__musDJ && window.__musDJ.pause()") }
@@ -168,16 +181,26 @@ final class SpotifyWebDJController {
         lastArtworkImage = nil
     }
 
-    private func waitForReady(timeout: TimeInterval) async throws -> String {
+    private func waitForReady(timeout: TimeInterval, generation: Int) async throws -> String {
         if let sdkDeviceId { return sdkDeviceId }
         return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, Error>) in
             readyContinuation = continuation
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(timeout))
-                if let pending = readyContinuation {
-                    readyContinuation = nil
-                    pending.resume(throwing: SpotifyError.http(-2, "El reproductor Spotify del DJ no respondió"))
-                }
+                guard startGeneration == generation, let pending = readyContinuation else { return }
+                readyContinuation = nil
+                let diag = await evaluateValue("window.__musDJDiag ? window.__musDJDiag() : 'sin-diag'")
+                pending.resume(throwing: SpotifyError.http(-2, "El reproductor Spotify del DJ no respondió" + (diag.map { " [\($0)]" } ?? "")))
+            }
+        }
+    }
+
+    /// Valor JS como String (convierte dentro del handler: cruza seguro).
+    private func evaluateValue(_ script: String) async -> String? {
+        guard let webView else { return nil }
+        return await withCheckedContinuation { (continuation: CheckedContinuation<String?, Never>) in
+            webView.evaluateJavaScript(script) { value, _ in
+                continuation.resume(returning: value as? String)
             }
         }
     }
@@ -185,7 +208,17 @@ final class SpotifyWebDJController {
     /// Activa el elemento del SDK (y el bucle silencioso) y ESPERA a que
     /// asiente: disparar el PUT sin esperar es el fallo silencioso conocido.
     private func activate() async {
-        _ = await evaluate("window.__musDJ && window.__musDJ.activate()")
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            activateContinuation = continuation
+            Task { _ = await evaluate("window.__musDJ && window.__musDJ.activate()") }
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(2.5))
+                if let pending = activateContinuation {
+                    activateContinuation = nil
+                    pending.resume()
+                }
+            }
+        }
     }
 
     // MARK: Transporte (REST al dispositivo SDK, como en mus dentro del DJ)
@@ -263,12 +296,22 @@ final class SpotifyWebDJController {
         case "ready":
             guard let deviceId = data["device_id"] as? String else { return }
             sdkDeviceId = deviceId
+            authRetries = 0
             if let continuation = readyContinuation {
                 readyContinuation = nil
                 continuation.resume(returning: deviceId)
             }
         case "token":
-            supplyToken()
+            supplyToken(id: data["id"] as? Int ?? 0)
+        case "activated":
+            if let pending = activateContinuation {
+                activateContinuation = nil
+                pending.resume()
+            }
+        case "not_ready":
+            if let dead = data["device_id"] as? String, dead == sdkDeviceId {
+                sdkDeviceId = nil
+            }
         case "state":
             applyState(data)
         case "error":
@@ -278,37 +321,62 @@ final class SpotifyWebDJController {
         }
     }
 
-    private func supplyToken() {
+    /// Suministro de token SERIE y por id: el SDK puede pedir dos veces y un
+    /// solo slot global perderia el primer callback para siempre (sin ready).
+    /// Si el token falla se para con el error a la vista, nunca cb("") en bucle.
+    private func supplyToken(id: Int) {
         let force = tokenForceRefresh
         tokenForceRefresh = false
-        Task { @MainActor in
-            let token = (try? await auth.accessToken(forceRefresh: force)) ?? ""
-            guard let encoded = try? JSONEncoder().encode(token),
-                  let literal = String(data: encoded, encoding: .utf8) else { return }
-            _ = await evaluate("window.__musTokenCb && window.__musTokenCb(\(literal))")
+        let previous = supplyChain
+        supplyChain = Task { @MainActor in
+            _ = previous?.value
+            do {
+                let token = try await auth.accessToken(forceRefresh: force)
+                guard let encoded = try? JSONEncoder().encode(token),
+                      let literal = String(data: encoded, encoding: .utf8) else { return }
+                _ = await evaluate("window.__musTokenCbFor && window.__musTokenCbFor(\(id), \(literal))")
+            } catch {
+                lastError = error.localizedDescription
+                stop()
+            }
         }
     }
 
     private func handleSDKError(kind: String, message: String) {
         switch kind {
         case "auth":
-            tokenForceRefresh = true
-            Task { _ = await evaluate("window.__musDJ && window.__musDJ.reconnect()") }
+            authRetries += 1
+            lastError = message.isEmpty ? "Spotify no autorizó al DJ" : "Spotify no autorizó al DJ: \(message)"
+            if authRetries >= 3 {
+                stop()
+            } else {
+                tokenForceRefresh = true
+                Task { _ = await evaluate("window.__musDJ && window.__musDJ.reconnect()") }
+            }
         case "account":
             lastError = "Este equipo no puede reproducir el DJ (¿Premium activo?)"
             stop()
         case "init", "load":
-            lastError = "El reproductor del DJ no arrancó"
+            // La webview se queda (recrear rompia el anfitrion): se recarga la pagina.
+            lastError = "El reproductor del DJ no arrancó" + (message.isEmpty ? "" : ": \(message)")
+            failReadyWait(code: -3, message: "SDK \(kind): \(message)")
             stop()
-            webView = nil
-            bridge = nil
-            hasWebView = false
             sdkDeviceId = nil
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(500))
+                _ = await evaluate("location.reload()")
+            }
         case "playback":
             playbackLadder()
         default:
             break
         }
+    }
+
+    private func failReadyWait(code: Int, message: String) {
+        guard let pending = readyContinuation else { return }
+        readyContinuation = nil
+        pending.resume(throwing: SpotifyError.http(code, message))
     }
 
     /// Escalera de mus ante un segmento malo: activar+resumir, saltar, parar.
@@ -346,8 +414,9 @@ final class SpotifyWebDJController {
                 lastAlbumName = album["name"] as? String
                 if let image = album["image"] as? String, let url = URL(string: image), url != lastArtworkURL {
                     lastArtworkURL = url
+                    lastArtworkImage = nil
                     Task { @MainActor in
-                        if let image = await ImagePipeline.shared.image(url, pixels: 600) {
+                        if let image = await ImagePipeline.shared.image(url, pixels: 600), lastArtworkURL == url, isActive || isStarting {
                             lastArtworkImage = image
                             publishNowPlaying()
                         }
@@ -360,6 +429,7 @@ final class SpotifyWebDJController {
     }
 
     private func publishNowPlaying() {
+        guard isActive || isStarting else { return }
         var info: [String: Any] = [:]
         info[MPMediaItemPropertyTitle] = stateTitle.isEmpty ? "DJ de Spotify" : stateTitle
         info[MPMediaItemPropertyArtist] = stateArtist.isEmpty ? "Spotify DJ" : stateArtist
@@ -389,6 +459,17 @@ final class SpotifyWebDJController {
     window.__musShouldSound = false;
     window.__musTokenCb = null;
     function musPost(type, data){ try { window.webkit.messageHandlers.musDJ.postMessage({type:type, data:data||{}}); } catch(e){} }
+    var musTokenSeq = 0;
+    window.__musTokenCbs = [];
+    window.__musTokenCbFor = function(id, token){
+      var list = window.__musTokenCbs || [];
+      for (var i=0;i<list.length;i++){
+        if (list[i].id === id){ var cb = list[i].cb; list.splice(i,1); try{ cb(token); }catch(e){} return; }
+      }
+    };
+    window.__musDJDiag = function(){
+      return JSON.stringify({spotify: typeof window.Spotify, player: !!musPlayer, ready: typeof musDeviceId !== 'undefined' && !!musDeviceId, visibility: document.visibilityState, href: location.href});
+    };
     function musSnapshot(s){
       if (!s) return null;
       var t = s.track_window && s.track_window.current_track;
@@ -427,7 +508,10 @@ final class SpotifyWebDJController {
         var p = null;
         try { if (musPlayer && musPlayer.activateElement) p = musPlayer.activateElement(); } catch(e){}
         var settle = Promise.race([Promise.resolve(p).catch(function(){}), new Promise(function(r){ setTimeout(r, 2300); })]);
-        settle.then(function(){ if (window.__musShouldSound) { try { musPlayer && musPlayer.resume(); } catch(e){} } });
+        settle.then(function(){
+          if (window.__musShouldSound) { try { musPlayer && musPlayer.resume(); } catch(e){} }
+          musPost('activated', {});
+        });
         return settle;
       },
       fetchState: function(){
@@ -444,8 +528,8 @@ final class SpotifyWebDJController {
     function musInitPlayer(){
       if (musPlayer) return;
       musPlayer = new Spotify.Player({
-        name: 'Koda DJ',
-        getOAuthToken: function(cb){ window.__musTokenCb = cb; musPost('token', {}); },
+        name: 'mus DJ',
+        getOAuthToken: function(cb){ var id = ++musTokenSeq; window.__musTokenCbs.push({id:id, cb:cb}); musPost('token', {id:id}); },
         volume: 0.9
       });
       musPlayer.addListener('ready', function(e){ musPost('ready', {device_id: e.device_id}); });
@@ -529,11 +613,7 @@ private struct SpotifyDJWebRepresentable: UIViewRepresentable {
         controller.webViewOrCreate()
     }
 
-    func updateUIView(_ uiView: WKWebView, context: Context) {
-        if uiView !== controller.webViewOrCreate() {
-            uiView.removeFromSuperview()
-        }
-    }
+    func updateUIView(_ uiView: WKWebView, context: Context) {}
 }
 #else
 private struct SpotifyDJWebRepresentable: NSViewRepresentable {

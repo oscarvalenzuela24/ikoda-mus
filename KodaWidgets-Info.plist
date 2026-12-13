@@ -7,5 +7,9 @@
 		<key>NSExtensionPointIdentifier</key>
 		<string>com.apple.widgetkit-extension</string>
 	</dict>
+	<key>CFBundleDisplayName</key>
+	<string>mus</string>
+	<key>CFBundleName</key>
+	<string>mus</string>
 </dict>
 </plist>

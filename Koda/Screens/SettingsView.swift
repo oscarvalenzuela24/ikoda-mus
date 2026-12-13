@@ -148,7 +148,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Spotify")
                 } footer: {
-                    Text("Tu cuenta de Spotify Premium dentro de Koda: catalogo, dispositivos (Connect/Alexa) y DJ. Tus playlists, Me gusta y lo reciente tambien viven en el Home. El token queda en el Keychain de este iPhone.")
+                    Text("Tu cuenta de Spotify Premium dentro de mus: catalogo, dispositivos (Connect/Alexa) y DJ. Tus playlists, Me gusta y lo reciente tambien viven en el Home. El token queda en el Keychain de este iPhone.")
                 }
 
                 Section {
@@ -306,7 +306,7 @@ struct LyricsSettingsView: View {
             } header: {
                 Text("Sources")
             } footer: {
-                Text("Koda asks every source at once. Word-by-word lyrics win; among equals, the higher source wins. Drag to reorder. At least one source stays on.")
+                Text("mus asks every source at once. Word-by-word lyrics win; among equals, the higher source wins. Drag to reorder. At least one source stays on.")
             }
 
             Section {
@@ -327,7 +327,7 @@ struct LyricsSettingsView: View {
                     Task { await app.lyrics.clearCache() }
                 }
             } footer: {
-                Text("Lyrics found earlier are kept until Koda closes. This forgets them, so the next song you open asks the sources again.")
+                Text("Lyrics found earlier are kept until mus closes. This forgets them, so the next song you open asks the sources again.")
             }
         }
         #if os(iOS)
@@ -486,7 +486,7 @@ struct StorageSettingsView: View {
                 }
                 .disabled((artworkBytes ?? 0) == 0)
             } footer: {
-                Text("Covers are kept so pages open quickly and work with a weak connection. Cleared, they download again as you browse. Koda never keeps more than 300 MB.")
+                Text("Covers are kept so pages open quickly and work with a weak connection. Cleared, they download again as you browse. mus never keeps more than 300 MB.")
             }
         }
         .navigationTitle("Storage")
@@ -556,7 +556,7 @@ private struct AndroidBackupImporter: ViewModifier {
             } catch let error as AndroidBackup.ReadError {
                 outcome = error.localizedDescription
             } catch {
-                outcome = "Koda couldn't read that file."
+                outcome = "mus couldn't read that file."
             }
         }
     }
@@ -623,7 +623,7 @@ struct BackupSettingsView: View {
         .navigationTitle("Back Up and Restore")
         .fileExporter(isPresented: Binding(get: { exportDocument != nil }, set: { if !$0 { exportDocument = nil } }),
                       document: exportDocument, contentType: .json,
-                      defaultFilename: "Koda Library \(Date().formatted(.iso8601.year().month().day()))") { result in
+                      defaultFilename: "mus Library \(Date().formatted(.iso8601.year().month().day()))") { result in
             if case .success = result { outcome = "Your library is backed up." }
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) { result in
@@ -633,7 +633,7 @@ struct BackupSettingsView: View {
             if let data = try? Data(contentsOf: url) {
                 pendingRestore = data
             } else {
-                outcome = "Koda couldn't read that file."
+                outcome = "mus couldn't read that file."
             }
         }
         .confirmationDialog("Replace your library with this backup?", isPresented: Binding(get: { pendingRestore != nil }, set: { if !$0 { pendingRestore = nil } }),

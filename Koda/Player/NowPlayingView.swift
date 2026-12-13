@@ -76,6 +76,7 @@ struct NowPlayingView: View {
         .foregroundStyle(.white)
         .environment(\.colorScheme, .dark)
         .onChange(of: player.current == nil) { _, isEmpty in if isEmpty && !extActive { close() } }
+        .onChange(of: extActive) { _, active in if !active && player.current == nil { close() } }
         .onAppear { syncCoverTilt() }
         .onDisappear { coverTilt.stop() }
         .onChange(of: panel) { _, _ in syncCoverTilt() }
@@ -186,7 +187,7 @@ struct NowPlayingView: View {
     }
 
     /// The song was asked for and no sound has come yet.
-    private var isLoadingSong: Bool { player.isBuffering && player.phase == .loading }
+    private var isLoadingSong: Bool { player.isBuffering && player.phase == .loading && !extActive }
 
     private var topBar: some View {
         HStack {
@@ -220,6 +221,19 @@ struct NowPlayingView: View {
                     Section {
                         SleepTimerMenu()
                         if panel == .lyrics { LyricsTimingMenu(songId: song.id) }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.scaled(.title3).weight(.semibold))
+                        .frame(width: 44, height: 44)
+                }
+                .buttonStyle(TransportButtonStyle(diameter: 44))
+                .menuIndicator(.hidden)
+                .accessibilityLabel("More")
+            } else if extActive {
+                Menu {
+                    Section {
+                        SleepTimerMenu()
                     }
                 } label: {
                     Image(systemName: "ellipsis")

@@ -33,7 +33,6 @@ final class SpotifyExternalSessionController {
     /// Cola del dispositivo, bajo demanda (solo cuando el panel la pide).
     private(set) var queueCurrentlyPlaying: SpotifyTrack?
     private(set) var queueTracks: [SpotifyTrack] = []
-    private(set) var queueIsPlaying = false
     private(set) var queueNote: String?
     var lastError: String?
 
@@ -49,6 +48,8 @@ final class SpotifyExternalSessionController {
 
     private var pollTask: Task<Void, Never>?
     private var volumeTask: Task<Void, Never>?
+    private var volumeGeneration = 0
+    private var likedFetchInFlight = false
     private var queueWanted = false
     /// Generacion de sesion: lo en vuelo de una sesion anterior no pisa la nueva.
     private var sessionGeneration = 0
@@ -80,6 +81,7 @@ final class SpotifyExternalSessionController {
     func begin(deviceId: String, name: String = "") {
         webDJ?.stop()
         sessionGeneration += 1
+        resetSessionState()
         self.deviceId = deviceId
         if !name.isEmpty { deviceName = name }
         player.externalSessionOwnsNowPlaying = true
@@ -90,7 +92,6 @@ final class SpotifyExternalSessionController {
         isActive = true
         emptyPolls = 0
         startPolling()
-        refresh()
     }
 
     /// Deja de reflejar. Con `pauseDevice`, tambien pausa el aparato (al volver a Koda).
@@ -109,7 +110,13 @@ final class SpotifyExternalSessionController {
         }
         player.externalCommandHandler = nil
         player.externalSessionOwnsNowPlaying = false
+        resetSessionState()
+    }
+
+    /// Campos de sesion a cero (al parar y al empezar otra sobre la misma).
+    private func resetSessionState() {
         deviceId = ""
+        deviceName = ""
         trackId = ""
         stateTitle = ""
         stateArtist = ""
@@ -118,14 +125,17 @@ final class SpotifyExternalSessionController {
         lastArtworkImage = nil
         durationMs = 0
         progressMs = 0
+        fetchedAt = .distantPast
         isPaused = true
+        shuffleOn = false
+        repeatState = "off"
         volumePercent = nil
         currentTrackLiked = nil
         queueCurrentlyPlaying = nil
         queueTracks = []
-        queueIsPlaying = false
         queueNote = nil
         queueWanted = false
+        lastError = nil
     }
 
     /// Adopcion al volver a la app: si Spotify ya suena fuera, se refleja.
@@ -134,7 +144,7 @@ final class SpotifyExternalSessionController {
         guard !isActive, webDJ?.isActive != true, webDJ?.isStarting != true,
               auth.isConnected, !player.wantsToPlay,
               let state = try? await api.currentlyPlaying(), state.isPlaying,
-              !state.deviceId.isEmpty, state.deviceName != "Koda DJ" else { return }
+              !state.deviceId.isEmpty, state.deviceName != "mus DJ" && state.deviceName != "Koda DJ" else { return }
         begin(deviceId: state.deviceId, name: state.deviceName)
         apply(state)
     }
@@ -158,12 +168,15 @@ final class SpotifyExternalSessionController {
 
     private func refreshNow() async {
         guard isActive else { return }
+        let generation = sessionGeneration
         do {
             guard let state = try await api.currentlyPlaying() else {
+                guard isActive, sessionGeneration == generation else { return }
                 emptyPolls += 1
                 if emptyPolls >= 4 { stop() }
                 return
             }
+            guard isActive, sessionGeneration == generation else { return }
             emptyPolls = 0
             if !state.deviceId.isEmpty, state.deviceId != deviceId {
                 deviceId = state.deviceId
@@ -171,7 +184,9 @@ final class SpotifyExternalSessionController {
             if !state.deviceName.isEmpty { deviceName = state.deviceName }
             apply(state)
         } catch {
-            lastError = error.localizedDescription
+            if sessionGeneration == generation {
+                lastError = error.localizedDescription
+            }
         }
     }
 
@@ -193,21 +208,31 @@ final class SpotifyExternalSessionController {
         }
         if changedTrack {
             currentTrackLiked = nil
+        }
+        if currentTrackLiked == nil, !likedFetchInFlight, !trackId.isEmpty {
+            likedFetchInFlight = true
             let likedTrackId = trackId
             Task { @MainActor in
-                let liked = try? await api.trackLiked(likedTrackId)
-                if trackId == likedTrackId { currentTrackLiked = liked }
+                do {
+                    let liked = try await api.trackLiked(likedTrackId)
+                    likedFetchInFlight = false
+                    if trackId == likedTrackId { currentTrackLiked = liked }
+                } catch {
+                    // Queda nil (boton atenuado): se reintenta en el siguiente sondeo.
+                    likedFetchInFlight = false
+                }
             }
-            if queueWanted {
-                Task { await refreshQueue() }
-            }
+        }
+        if changedTrack, queueWanted {
+            Task { await refreshQueue() }
         }
         if state.artworkURL != artworkURL {
             artworkURL = state.artworkURL
+            lastArtworkImage = nil
             if let url = state.artworkURL {
                 Task { @MainActor in
                     await palette.load(Artwork(url: url))
-                    if let image = await ImagePipeline.shared.image(url, pixels: 600) {
+                    if let image = await ImagePipeline.shared.image(url, pixels: 600), artworkURL == url, isActive {
                         lastArtworkImage = image
                         publishNowPlaying()
                     }
@@ -237,6 +262,9 @@ final class SpotifyExternalSessionController {
         if let lastArtworkImage {
             info[MPMediaItemPropertyArtwork] = ImagePipeline.nowPlayingArtwork(lastArtworkImage)
         }
+        let commands = MPRemoteCommandCenter.shared()
+        commands.changeShuffleModeCommand.currentShuffleType = shuffleOn ? .items : .off
+        commands.changeRepeatModeCommand.currentRepeatType = repeatState == "track" ? .one : repeatState == "context" ? .all : .off
         let center = MPNowPlayingInfoCenter.default()
         center.nowPlayingInfo = info
         center.playbackState = isPaused ? .paused : .playing
@@ -296,18 +324,22 @@ final class SpotifyExternalSessionController {
         guard isActive, !deviceId.isEmpty else { return }
         let clamped = max(0, min(100, percent))
         volumePercent = clamped
+        volumeGeneration += 1
+        let generation = volumeGeneration
         volumeTask?.cancel()
         let api = self.api
         let target = deviceId
         volumeTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(250))
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, volumeGeneration == generation else { return }
             do {
                 try await api.setVolume(deviceId: target, percent: clamped)
-                volumeTask = nil
+                if volumeGeneration == generation { volumeTask = nil }
             } catch {
-                volumeTask = nil
-                await refreshNow()
+                if volumeGeneration == generation {
+                    volumeTask = nil
+                    await refreshNow()
+                }
             }
         }
     }
@@ -327,11 +359,11 @@ final class SpotifyExternalSessionController {
         do {
             let state = try await api.queue(deviceId: target)
             guard isActive, sessionGeneration == generation else { return }
+            queueNote = nil
             if state.queue != queueTracks || state.currentlyPlaying != queueCurrentlyPlaying {
                 queueTracks = state.queue
                 queueCurrentlyPlaying = state.currentlyPlaying
             }
-            queueIsPlaying = state.isPlaying
         } catch {
             if sessionGeneration == generation {
                 queueNote = error.localizedDescription

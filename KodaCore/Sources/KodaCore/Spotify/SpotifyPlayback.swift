@@ -176,20 +176,6 @@ public final class SpotifyPlayback {
 
     // MARK: Ecosistema (Connect/Alexa)
 
-    /// Transfiere la sesion de Spotify al dispositivo elegido y sigue ahi.
-    public func transfer(to deviceId: String) async throws {
-        try await api.transfer(deviceIds: [deviceId], play: true)
-    }
-
-    /// Reproduce una pista del catalogo en un dispositivo del ecosistema.
-    public func playOnDevice(_ track: SpotifyTrack, deviceId: String?) async throws {
-        try await api.play(deviceId: deviceId, uris: [track.uri])
-    }
-
-    /// Reproduce una playlist del catalogo en un dispositivo del ecosistema.
-    public func playPlaylistOnDevice(_ playlist: SpotifyPlaylist, deviceId: String?) async throws {
-        try await api.play(deviceId: deviceId, contextUri: playlist.uri)
-    }
 
     // MARK: Cola en segundo plano
 
@@ -224,6 +210,9 @@ public final class SpotifyPlayback {
                 // Ritmo de bateria: no resolver todo de golpe. Se continua
                 // cuando quedan pocas en espera (minutos de margen, sin huecos).
                 while index > 0, player.upcoming.count > 3, self.playGeneration == generation {
+                    // Si la cola ya no es la nuestra, no seguir esperando ni resolviendo.
+                    let idsNow = Set(([player.current?.id].compactMap { $0 }) + player.upcoming.map(\.song.id))
+                    guard !idsNow.isDisjoint(with: expected) else { return }
                     try? await Task.sleep(for: .seconds(2))
                 }
                 guard self.playGeneration == generation,

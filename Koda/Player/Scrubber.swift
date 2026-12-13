@@ -20,7 +20,8 @@ struct Scrubber: View {
         // outgoing song's bar fades smoothly, so the timeline runs at frame rate then.
         TimelineView(.animation(minimumInterval: player.mixing == nil ? 0.25 : 1.0 / 30)) { context in
             let ext = app.spotifyExternal?.isActive == true ? app.spotifyExternal : nil
-            let duration = max(ext?.durationSec ?? player.duration, 1)
+            let extDuration = ext?.durationSec ?? 0
+            let duration = max(extDuration > 0 ? extDuration : player.duration, 1)
             let fraction = dragFraction ?? min(1, (ext?.position(at: context.date) ?? player.position(at: context.date)) / duration)
             let mixing = ext == nil ? player.mixing : nil
             // mus: lo reproducido nace del color del album y se funde a blanco
@@ -168,7 +169,7 @@ struct VolumeSlider: View {
         .foregroundStyle(.white.opacity(0.6))
         #if os(iOS)
         .background {
-            if !Platform.isMac { HiddenSystemVolumeView(volume: volume).frame(width: 1, height: 1) }
+            if !Platform.isMac && app.spotifyExternal?.isActive != true { HiddenSystemVolumeView(volume: volume).frame(width: 1, height: 1) }
         }
         #endif
         .accessibilityElement()

@@ -19,5 +19,9 @@
 		<key>NSExtensionPrincipalClass</key>
 		<string>$(PRODUCT_MODULE_NAME).ShareViewController</string>
 	</dict>
+	<key>CFBundleDisplayName</key>
+	<string>mus</string>
+	<key>CFBundleName</key>
+	<string>mus</string>
 </dict>
 </plist>
