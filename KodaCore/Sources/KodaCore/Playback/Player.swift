@@ -434,6 +434,7 @@ public final class Player {
     }
 
     public func next() {
+        if offerExternal(.next) { return }
         guard queue.current != nil else { return }
         if queue.peekNext(automatic: false) == nil {
             extendWithRadio(thenAdvance: true)
@@ -444,6 +445,7 @@ public final class Player {
 
     /// Back to the start of the song, or to the song before when already near the start.
     public func previous() {
+        if offerExternal(.previous) { return }
         if position() > 3 || queue.history.isEmpty && queue.repeatMode == .off {
             seek(to: 0)
             return

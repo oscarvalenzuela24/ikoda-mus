@@ -19,13 +19,14 @@ struct Scrubber: View {
         // Four times a second is enough for a song's progress; through an AutoMix transition the
         // outgoing song's bar fades smoothly, so the timeline runs at frame rate then.
         TimelineView(.animation(minimumInterval: player.mixing == nil ? 0.25 : 1.0 / 30)) { context in
-            let duration = max(player.duration, 1)
-            let fraction = dragFraction ?? min(1, player.position(at: context.date) / duration)
-            let mixing = player.mixing
+            let ext = app.spotifyExternal?.isActive == true ? app.spotifyExternal : nil
+            let duration = max(ext?.durationSec ?? player.duration, 1)
+            let fraction = dragFraction ?? min(1, (ext?.position(at: context.date) ?? player.position(at: context.date)) / duration)
+            let mixing = ext == nil ? player.mixing : nil
             // mus: lo reproducido nace del color del album y se funde a blanco
             // en la cabeza. El degradado abarca solo lo ya reproducido, asi el
             // final siempre es blanco como hasta ahora.
-            let elapsedStart = app.nowPlayingPalette.palette.accent.readable(in: .dark)
+            let elapsedStart = (ext?.palette.palette.accent ?? app.nowPlayingPalette.palette.accent).readable(in: .dark)
             VStack(spacing: 6) {
                 GeometryReader { geometry in
                     let width = geometry.size.width
@@ -44,7 +45,7 @@ struct Scrubber: View {
                             .frame(width: max(0, width * fraction))
                     }
                     // Light runs along the bar while the song loads or the network catches up.
-                    .shimmer(player.isBuffering)
+                    .shimmer(ext == nil && player.isBuffering)
                     .clipShape(.capsule)
                     .frame(height: dragFraction == nil ? 6 : 12)
                     .frame(maxHeight: .infinity)
@@ -54,13 +55,17 @@ struct Scrubber: View {
                             .onChanged { value in
                                 let start = dragStart ?? (Platform.isMac
                                     ? min(1, max(0, value.startLocation.x / width))
-                                    : min(1, player.position() / duration))
+                                    : min(1, (ext?.position() ?? player.position()) / duration))
                                 dragStart = start
                                 dragFraction = min(1, max(0, start + value.translation.width / width))
                             }
                             .onEnded { _ in
                                 if let dragFraction, let dragStart, Platform.isMac || abs(dragFraction - dragStart) * width >= 1 {
-                                    player.seek(to: dragFraction * duration)
+                                    if let ext {
+                                        ext.seek(toSeconds: dragFraction * duration)
+                                    } else {
+                                        player.seek(to: dragFraction * duration)
+                                    }
                                 }
                                 dragFraction = nil
                                 dragStart = nil
@@ -91,11 +96,16 @@ struct Scrubber: View {
             .accessibilityValue("\(format(fraction * duration)) of \(format(duration))")
             .accessibilityAdjustableAction { direction in
                 let step: TimeInterval = direction == .increment ? 10 : -10
-                player.seek(to: player.position() + step)
+                let base = ext?.position() ?? player.position()
+                if let ext {
+                    ext.seek(toSeconds: base + step)
+                } else {
+                    player.seek(to: base + step)
+                }
             }
         }
         .sensoryFeedback(.selection, trigger: dragFraction == nil)
-        .disabled(player.phase != .ready)
+        .disabled(app.spotifyExternal?.isActive != true && player.phase != .ready)
     }
 
     private func format(_ seconds: TimeInterval) -> String {

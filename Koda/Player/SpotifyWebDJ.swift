@@ -35,6 +35,13 @@ final class SpotifyWebDJController {
     private let api: SpotifyAPIClient
     private let player: Player
 
+    /// Referencia debil a la sesion externa REST (la pone AppModel): al
+    /// arrancar aqui, aquella se detiene primero (una sola duena del Lock).
+    weak var externalSession: SpotifyExternalSessionController?
+
+    /// Generacion del arranque: parar invalida lo que este en vuelo.
+    private var startGeneration = 0
+
     private var webView: WKWebView?
     private var bridge: DJBridge?
     private var sdkDeviceId: String?
@@ -100,12 +107,16 @@ final class SpotifyWebDJController {
         guard !isActive, !isStarting else { return }
         isStarting = true
         defer { isStarting = false }
+        let generation = startGeneration
         lastError = nil
+        externalSession?.stop(pauseDevice: true)
         _ = webViewOrCreate()
         do {
             let deviceId = try await waitForReady(timeout: 15)
+            guard startGeneration == generation else { return }
             _ = await evaluate("window.__musShouldSound = true")
             await activate()
+            guard startGeneration == generation else { return }
             player.externalSessionOwnsNowPlaying = true
             player.externalCommandHandler = { [weak self] command in
                 self?.handle(command) ?? false
@@ -121,19 +132,23 @@ final class SpotifyWebDJController {
                     throw error
                 }
             }
+            guard startGeneration == generation else { return }
             isActive = true
             playbackFailures = 0
             startPolling()
             fetchState()
         } catch {
-            player.externalCommandHandler = nil
-            player.externalSessionOwnsNowPlaying = false
+            if startGeneration == generation {
+                player.externalCommandHandler = nil
+                player.externalSessionOwnsNowPlaying = false
+            }
             lastError = error.localizedDescription
         }
     }
 
     /// Para la sesion: pausa SDK + REST, y el Lock Screen vuelve a Koda.
     func stop() {
+        startGeneration += 1
         guard isActive || isStarting else { return }
         isActive = false
         pollTask?.cancel()

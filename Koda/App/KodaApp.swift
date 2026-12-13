@@ -48,6 +48,8 @@ struct KodaApp: App {
             if phase == .active {
                 model.lastFM.syncSoon()
                 model.accountsBecameActive()
+                // Si Spotify ya suena fuera (Alexa/app), se refleja en el reproductor.
+                Task { await model.refreshExternalOnForeground() }
             }
         }
 

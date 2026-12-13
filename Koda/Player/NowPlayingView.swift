@@ -29,7 +29,11 @@ struct NowPlayingView: View {
     /// With a tall loop the album's art moves in place of the square cover, as Music shows it:
     /// across the top of the one-column player while its cover page is open, and down the whole
     /// cover column of the wide one, beside lyrics or Up Next too.
-    private var showsMotionArt: Bool { hasTallArt && (isWide || panel == .artwork) }
+    private var showsMotionArt: Bool { hasTallArt && (isWide || panel == .artwork) && !extActive }
+
+    /// Cuando Spotify suena fuera (Alexa/app), el reproductor lo refleja a el.
+    private var external: SpotifyExternalSessionController? { app.spotifyExternal }
+    private var extActive: Bool { external?.isActive == true }
 
     /// La inclinacion solo vive en vertical, en el panel de la portada y sin
     /// Reduced Motion; el servicio ademas se para sin app activa (mus §81).
@@ -46,14 +50,14 @@ struct NowPlayingView: View {
 
     var body: some View {
         ZStack {
-            MeshBackground(palette: app.nowPlayingPalette.palette, isAnimating: player.wantsToPlay && app.settings.animatesPlayerBackground)
-            if isWide, player.current != nil {
+            MeshBackground(palette: extActive ? (external?.palette.palette ?? app.nowPlayingPalette.palette) : app.nowPlayingPalette.palette, isAnimating: (extActive ? (external?.isPaused == false) : player.wantsToPlay) && app.settings.animatesPlayerBackground)
+            if isWide, player.current != nil, !extActive {
                 SideMotionArt(song: player.current, isPlaying: player.wantsToPlay, beside: panel != .artwork) { hasTallArt = $0 }
                     .opacity(showsMotionArt ? 1 : 0)
                     .animation(.smooth(duration: 0.6), value: showsMotionArt)
                     .animation(.smooth(duration: 0.45), value: panel)
             }
-            if !isWide, player.current != nil {
+            if !isWide, player.current != nil, !extActive {
                 // Kept while lyrics or the queue are open, paused, so coming back doesn't load it again.
                 FullScreenMotionArt(song: player.current, isPlaying: player.wantsToPlay && panel == .artwork) { hasTallArt = $0 }
                     .opacity(showsMotionArt ? 1 : 0)
@@ -71,7 +75,7 @@ struct NowPlayingView: View {
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
         .foregroundStyle(.white)
         .environment(\.colorScheme, .dark)
-        .onChange(of: player.current == nil) { _, isEmpty in if isEmpty { close() } }
+        .onChange(of: player.current == nil) { _, isEmpty in if isEmpty && !extActive { close() } }
         .onAppear { syncCoverTilt() }
         .onDisappear { coverTilt.stop() }
         .onChange(of: panel) { _, _ in syncCoverTilt() }
@@ -100,14 +104,26 @@ struct NowPlayingView: View {
                     titleRow
                 case .lyrics:
                     compactHeader
-                    LyricsPanel()
-                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    if extActive {
+                        ContentUnavailableView("Letra no disponible", systemImage: "quote.bubble",
+                                               description: Text("Esta sonando en \(external?.deviceName ?? "Spotify")"))
+                            .transition(.opacity)
+                    } else {
+                        LyricsPanel()
+                            .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    }
                 case .queue:
                     compactHeader
-                    QueuePanel()
-                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    if extActive {
+                        ContentUnavailableView("Cola no disponible", systemImage: "list.bullet",
+                                               description: Text("Esta sonando en \(external?.deviceName ?? "Spotify")"))
+                            .transition(.opacity)
+                    } else {
+                        QueuePanel()
+                            .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    }
                 }
-                if case .failed(let message) = player.phase {
+                if case .failed(let message) = player.phase, !extActive {
                     FailureBanner(message: message) { player.resume() }
                         .padding(.top, 12)
                 }
@@ -115,7 +131,7 @@ struct NowPlayingView: View {
                     .padding(.top, 20)
                 TransportControls()
                     .padding(.vertical, 18)
-                VolumeSlider()
+                Group { if !extActive { VolumeSlider() } }
                     .frame(height: 34)
                 bottomBar
                     .padding(.top, 14)
@@ -123,7 +139,7 @@ struct NowPlayingView: View {
             .padding(.horizontal, 24)
             .padding(.bottom, 8)
             .overlay {
-                if player.current != nil { floatingArtwork }
+                if player.current != nil || extActive { floatingArtwork }
             }
     }
 
@@ -141,7 +157,7 @@ struct NowPlayingView: View {
                     bigArtwork
                     Spacer(minLength: 20)
                     titleRow
-                    if case .failed(let message) = player.phase {
+                    if case .failed(let message) = player.phase, !extActive {
                         FailureBanner(message: message) { player.resume() }
                             .padding(.top, 12)
                     }
@@ -149,7 +165,7 @@ struct NowPlayingView: View {
                         .padding(.top, 16)
                     TransportControls()
                         .padding(.vertical, 12)
-                    VolumeSlider()
+                    Group { if !extActive { VolumeSlider() } }
                         .frame(height: 34)
                     bottomBar
                         .padding(.top, 10)
@@ -157,13 +173,17 @@ struct NowPlayingView: View {
                 }
                 .frame(maxWidth: 440)
                 .overlay {
-                    if player.current != nil { floatingArtwork }
+                    if player.current != nil || extActive { floatingArtwork }
                 }
                 // Over the art's middle: the art starts at the window's edge, the row 48 points in.
                 .frame(width: showsMotionArt && panel != .artwork ? max(440, sideArtWidth - 48) : nil)
                 if panel != .artwork {
                     Group {
-                        if panel == .lyrics { LyricsPanel() } else { QueuePanel() }
+                        if extActive {
+                            ContentUnavailableView(panel == .lyrics ? "Letra no disponible" : "Cola no disponible",
+                                                   systemImage: panel == .lyrics ? "quote.bubble" : "list.bullet",
+                                                   description: Text("Esta sonando en \(external?.deviceName ?? "Spotify")"))
+                        } else if panel == .lyrics { LyricsPanel() } else { QueuePanel() }
                     }
                     .frame(maxWidth: 620, maxHeight: .infinity)
                     .padding(.vertical, 16)
@@ -200,7 +220,7 @@ struct NowPlayingView: View {
                 .accessibilityLabel("Close")
             }
             Spacer()
-            if app.sleepTimer.isActive {
+            if app.sleepTimer.isActive, !extActive {
                 SleepTimerPill()
                     .transition(.scale(scale: 0.8).combined(with: .opacity))
             } else {
@@ -210,7 +230,7 @@ struct NowPlayingView: View {
                 }
             }
             Spacer()
-            if let song = player.current {
+            if let song = player.current, !extActive {
                 Menu {
                     SongMenuItems(song: song)
                     Section {
@@ -250,9 +270,11 @@ struct NowPlayingView: View {
     private var floatingArtwork: some View {
         let big = isWide || panel == .artwork
         let radius: CGFloat = big ? 18 : 8
+        let playing = extActive ? (external?.isPaused == false) : player.wantsToPlay
         // The animated cover plays only at full size, as in Music, not in the lyrics and queue header.
-        return MixingCovers(artwork: player.current?.artwork, mixing: player.mixing, cornerRadius: radius,
-                            animated: big && !showsMotionArt ? player.current : nil, isPlaying: player.wantsToPlay)
+        return MixingCovers(artwork: extActive ? external?.artwork : player.current?.artwork,
+                            mixing: extActive ? nil : player.mixing, cornerRadius: radius,
+                            animated: extActive ? nil : (big && !showsMotionArt ? player.current : nil), isPlaying: playing)
             // Inclinacion 3D en vertical solo (recorta con su radio, brillo y
             // rota; desactivada es el recorte de siempre). Va ANTES del
             // matchedGeometryEffect: el marco que viaja entre panel y header
@@ -262,8 +284,8 @@ struct NowPlayingView: View {
             .modifier(CoverTiltModifier(service: coverTilt, enabled: tiltAllowed, radius: radius))
             .shadow(color: .black.opacity(big ? (isLoadingSong ? 0.2 : 0.35) : 0.25), radius: big ? 30 : 8, y: big ? 18 : 4)
             // The cover breathes back when paused, like a record lifted off.
-            .scaleEffect(big ? (player.wantsToPlay ? (isLoadingSong ? 0.93 : 1) : 0.84) : 1)
-            .animation(.spring(response: 0.5, dampingFraction: 0.7), value: player.wantsToPlay)
+            .scaleEffect(big ? (playing ? (isLoadingSong ? 0.93 : 1) : 0.84) : 1)
+            .animation(.spring(response: 0.5, dampingFraction: 0.7), value: playing)
             // No bounce: sound arriving is not a gesture with momentum behind it.
             .animation(.smooth(duration: 0.45), value: isLoadingSong)
             .matchedGeometryEffect(id: "artwork", in: artworkSpace, isSource: false)
@@ -280,30 +302,36 @@ struct NowPlayingView: View {
 
     /// The byline: one artist opens at a tap, several offer a choice.
     private func artistButton(font: Font) -> some View {
-        ArtistLinks(line: player.current?.artistLine ?? "", artists: player.current?.artists ?? [], open: { app.open(.artist($0)) }) {
-            MarqueeText(text: player.current?.artistLine ?? "", font: font)
+        if extActive {
+            MarqueeText(text: external?.stateArtist ?? "", font: font)
                 .foregroundStyle(.white.opacity(0.7))
+        } else {
+            ArtistLinks(line: player.current?.artistLine ?? "", artists: player.current?.artists ?? [], open: { app.open(.artist($0)) }) {
+                MarqueeText(text: player.current?.artistLine ?? "", font: font)
+                    .foregroundStyle(.white.opacity(0.7))
+            }
         }
     }
 
     /// Title, byline and like button. A new song's lines fade in over the last one's, and
     /// lines too long to fit scroll sideways, as in Music.
     private func songLines(title: Font, byline: Font) -> some View {
-        ZStack {
+        let lineId = extActive ? "spotify:\(external?.trackId ?? "")" : (player.current?.id ?? "")
+        return ZStack {
             HStack(alignment: .center, spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
-                    MarqueeText(text: player.current?.title ?? "", font: title)
+                    MarqueeText(text: extActive ? (external?.stateTitle ?? "") : (player.current?.title ?? ""), font: title)
                     artistButton(font: byline)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                if let song = player.current {
+                if let song = player.current, !extActive {
                     LikeButton(song: song)
                 }
             }
-            .id(player.current?.id)
+            .id(lineId)
             .transition(.opacity)
         }
-        .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: player.current?.id)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: lineId)
     }
 
     /// The cover, title and like button in one row, above lyrics or the queue.
@@ -323,6 +351,7 @@ struct NowPlayingView: View {
         HStack(spacing: 0) {
             panelButton(.lyrics, systemImage: "quote.bubble", activeImage: "quote.bubble.fill", label: "Lyrics")
                 .frame(maxWidth: .infinity)
+                .disabled(extActive)
             if app.spotifyAuth.isConnected {
                 // "Escuchar en" (mus): dispositivos Spotify/Alexa desde el
                 // reproductor; la salida AirPlay del sistema vive en la hoja.
@@ -347,6 +376,7 @@ struct NowPlayingView: View {
             }
             panelButton(.queue, systemImage: "list.bullet", activeImage: "list.bullet", label: "Queue")
                 .frame(maxWidth: .infinity)
+                .disabled(extActive)
         }
         .sheet(isPresented: $showsSpotifyDevices) {
             SpotifyDevicesSheet().appEnvironment(app)
@@ -445,10 +475,14 @@ struct TransportControls: View {
             if settings.showsSkipButtons {
                 skipButton(interval.backSymbol, label: "Back \(interval.rawValue) Seconds", size: 24, taps: rewinds) {
                     rewinds += 1
-                    player.skip(by: -interval.seconds)
+                    if let ext = app.spotifyExternal, ext.isActive {
+                        ext.seek(toSeconds: ext.position() - interval.seconds)
+                    } else {
+                        player.skip(by: -interval.seconds)
+                    }
                 }
                 .frame(maxWidth: .infinity)
-                .disabled(player.phase != .ready)
+                .disabled(app.spotifyExternal?.isActive != true && player.phase != .ready)
             }
             skipButton("backward.fill", label: "Previous", taps: backs) {
                 backs += 1
@@ -465,14 +499,18 @@ struct TransportControls: View {
             if settings.showsSkipButtons {
                 skipButton(interval.forwardSymbol, label: "Ahead \(interval.rawValue) Seconds", size: 24, taps: advances) {
                     advances += 1
-                    player.skip(by: interval.seconds)
+                    if let ext = app.spotifyExternal, ext.isActive {
+                        ext.seek(toSeconds: ext.position() + interval.seconds)
+                    } else {
+                        player.skip(by: interval.seconds)
+                    }
                 }
                 .frame(maxWidth: .infinity)
-                .disabled(player.phase != .ready)
+                .disabled(app.spotifyExternal?.isActive != true && player.phase != .ready)
             }
         }
         .sensoryFeedback(.impact(weight: .light), trigger: backs + forwards + rewinds + advances)
-        .disabled(player.current == nil)
+        .disabled(player.current == nil && app.spotifyExternal?.isActive != true)
     }
 
     /// Only the pressed button answers: its own symbol bounces.

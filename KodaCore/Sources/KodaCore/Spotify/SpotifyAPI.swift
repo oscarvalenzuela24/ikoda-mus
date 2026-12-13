@@ -115,9 +115,14 @@ public final class SpotifyAPIClient {
     }
 
     public func currentlyPlaying() async throws -> SpotifyPlaybackState? {
-        let obj = try await request("/me/player")
+        let obj = try await request("/me/player?additional_types=track,episode")
         guard let item = obj["item"] as? [String: Any], let id = item["id"] as? String else { return nil }
-        let artists = ((item["artists"] as? [[String: Any]]) ?? []).compactMap { $0["name"] as? String }
+        var artists = ((item["artists"] as? [[String: Any]]) ?? []).compactMap { $0["name"] as? String }
+        let album = item["album"] as? [String: Any]
+        let show = item["show"] as? [String: Any]
+        if artists.isEmpty, let showName = show?["name"] as? String { artists = [showName] }
+        let images = ((album?["images"] ?? show?["images"]) as? [[String: Any]]) ?? []
+        let artworkURL = (images.first?["url"] as? String).flatMap(URL.init(string:))
         let device = obj["device"] as? [String: Any]
         return SpotifyPlaybackState(
             trackId: id,
@@ -127,7 +132,19 @@ public final class SpotifyAPIClient {
             progressMs: (obj["progress_ms"] as? Double) ?? Double((obj["progress_ms"] as? Int) ?? 0),
             isPlaying: obj["is_playing"] as? Bool ?? false,
             deviceId: device?["id"] as? String ?? "",
-            deviceName: device?["name"] as? String ?? "")
+            deviceName: device?["name"] as? String ?? "",
+            artworkURL: artworkURL,
+            albumTitle: (album?["name"] as? String) ?? (show?["name"] as? String),
+            shuffleState: obj["shuffle_state"] as? Bool ?? false,
+            repeatState: obj["repeat_state"] as? String ?? "off",
+            contextUri: (obj["context"] as? [String: Any])?["uri"] as? String,
+            deviceVolumePercent: device?["volume_percent"] as? Int)
+    }
+
+    /// Transfiere la sesion de Spotify a otro dispositivo (mus: PUT /me/player
+    /// {device_ids, play}) — la sesion continua donde estaba, sin uri nueva.
+    public func transfer(deviceIds: [String], play: Bool = true) async throws {
+        _ = try await request("/me/player", method: "PUT", body: ["device_ids": deviceIds, "play": play])
     }
 
     // MARK: Catalogo

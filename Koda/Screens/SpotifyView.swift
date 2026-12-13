@@ -76,6 +76,8 @@ struct SpotifyView: View {
                 Text(auth.accountName.isEmpty ? "Spotify Premium" : auth.accountName)
             }
             Button(role: .destructive) {
+                app.spotifyDJ?.stop()
+                app.spotifyExternal?.stop()
                 auth.disconnect()
                 devices = []
             } label: {
@@ -240,7 +242,7 @@ struct SpotifyView: View {
 
     private func playDJ(on device: SpotifyDevice) async {
         do {
-            try await playback.playDJ(onDevice: device.id, player: player)
+            try await app.playDJOnDevice(device)
             message = "DJ de Spotify en \(device.name)."
         } catch {
             message = error.localizedDescription
@@ -249,7 +251,7 @@ struct SpotifyView: View {
 
     private func transferOrTrack(_ device: SpotifyDevice) async {
         do {
-            try await playback.transfer(to: device.id)
+            try await app.transferToDevice(deviceId: device.id, name: device.name)
             message = device.isActive ? "La sesion sigue en \(device.name)." : "Pasado a \(device.name)."
             await load()
         } catch {
@@ -402,7 +404,7 @@ struct SpotifyPlaylistDetailView: View {
 
     private func playOn(_ device: SpotifyDevice) async {
         do {
-            try await app.spotifyPlayback.playPlaylistOnDevice(playlist, deviceId: device.id)
+            try await app.sendToDevice(deviceId: device.id, name: device.name, contextUri: playlist.uri)
             message = "Sonando en \(device.name)."
         } catch {
             message = error.localizedDescription
@@ -531,7 +533,7 @@ struct SpotifyDJCard: View {
 
     private func playOnDevice(_ target: SpotifyDevice) async {
         do {
-            try await app.spotifyPlayback.playDJ(onDevice: target.id, player: player)
+            try await app.playDJOnDevice(target)
             note = "DJ con voz en \(target.name) (app Spotify)."
         } catch {
             note = error.localizedDescription
@@ -664,11 +666,15 @@ struct SpotifyDevicesSheet: View {
             List {
                 Section {
                     Button {
+                        if let ext = app.spotifyExternal, ext.isActive {
+                            ext.stop(pauseDevice: true)
+                            player.resume()
+                        }
                         dismiss()
                     } label: {
                         deviceRow(icon: "iphone", title: "Este iPhone (Koda)",
                                   subtitle: player.current.map { "\($0.title) — \($0.artistLine)" } ?? "Nada sonando en Koda",
-                                  badge: player.current != nil && app.spotifyDJ?.isActive != true ? "SONANDO" : nil)
+                                  badge: player.wantsToPlay && app.spotifyExternal?.isActive != true && app.spotifyDJ?.isActive != true ? "SONANDO" : nil)
                     }
                     .buttonStyle(.plain)
                     if let dj = app.spotifyDJ, dj.isActive {
@@ -684,6 +690,19 @@ struct SpotifyDevicesSheet: View {
                                 .font(.caption.weight(.semibold))
                         }
                     }
+                    if let ext = app.spotifyExternal, ext.isActive {
+                        HStack(spacing: 12) {
+                            Image(systemName: "speaker.wave.2").foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(ext.deviceName.isEmpty ? "Dispositivo Spotify" : ext.deviceName).lineLimit(1)
+                                Text("\(ext.stateTitle) — \(ext.stateArtist)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            Spacer()
+                            Text(ext.isPaused ? "PAUSADO" : "SONANDO").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
+                            Button("Detener") { ext.stop() }
+                                .font(.caption.weight(.semibold))
+                        }
+                    }
                     HStack(spacing: 12) {
                         Image(systemName: "airplayaudio").foregroundStyle(.secondary)
                         Text("AirPlay / Bluetooth (sistema)")
@@ -695,7 +714,21 @@ struct SpotifyDevicesSheet: View {
                     Text("Escuchar en")
                 }
 
-                if let spot = spotifyNow {
+                if let ext = app.spotifyExternal, ext.isActive {
+                    Section {
+                        HStack(spacing: 12) {
+                            Image(systemName: "dot.radiowaves.left.and.right").foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(ext.deviceName.isEmpty ? "Dispositivo Spotify" : ext.deviceName).lineLimit(1)
+                                Text("\(ext.stateTitle) — \(ext.stateArtist)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            Spacer()
+                            Text(ext.isPaused ? "PAUSADO" : "SONANDO").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
+                        }
+                    } header: {
+                        Text("Spotify ahora")
+                    }
+                } else if let spot = spotifyNow {
                     Section {
                         HStack(spacing: 12) {
                             Image(systemName: "dot.radiowaves.left.and.right").foregroundStyle(.secondary)
@@ -704,7 +737,7 @@ struct SpotifyDevicesSheet: View {
                                 Text("\(spot.title) — \(spot.artistLine)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             }
                             Spacer()
-                            Text("SONANDO").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
+                            Text(spot.isPlaying ? "SONANDO" : "PAUSADO").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
                         }
                     } header: {
                         Text("Spotify ahora")
@@ -726,14 +759,14 @@ struct SpotifyDevicesSheet: View {
                                       badge: device.isActive ? "ACTIVO" : nil)
                         }
                         .buttonStyle(.plain)
-                        .disabled(isWorking || (player.current != nil && localTrackId == nil && !device.isActive))
+                        .disabled(isWorking)
                     }
                 } header: {
                     Text("Dispositivos Spotify (Alexa / Connect)")
                 }
 
                 if player.current != nil && localTrackId == nil {
-                    Text("Esta cancion no viene de Spotify: reproducula desde tu catalogo de Spotify para enviarla a un dispositivo.")
+                    Text("Esta cancion no es de Spotify: tocar un dispositivo mueve la sesion de Spotify alli (sigue lo que sonaba en Spotify).")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 if let message {
@@ -770,20 +803,22 @@ struct SpotifyDevicesSheet: View {
             message = error.localizedDescription
         }
         spotifyNow = try? await app.spotifyAPI.currentlyPlaying()
+        await app.refreshExternalOnForeground()
     }
 
     private func playThere(_ device: SpotifyDevice) async {
-        guard let trackId = localTrackId else {
-            message = "Esta cancion no es de Spotify y no se puede enviar tal cual."
-            return
-        }
         isWorking = true
         defer { isWorking = false }
         do {
-            try await app.spotifyAPI.play(deviceId: device.id,
-                                          uris: ["spotify:track:\(trackId)"],
-                                          positionMs: Int(player.position() * 1000))
-            player.pause(from: "Escuchar en")
+            if device.isActive || localTrackId == nil {
+                // La sesion de Spotify continua en ese dispositivo (mus).
+                try await app.transferToDevice(deviceId: device.id, name: device.name)
+            } else if let trackId = localTrackId {
+                // Esta cancion concreta, en su posicion.
+                try await app.sendToDevice(deviceId: device.id, name: device.name,
+                                           uris: ["spotify:track:\(trackId)"],
+                                           positionMs: Int(player.position() * 1000))
+            }
             dismiss()
         } catch {
             message = error.localizedDescription

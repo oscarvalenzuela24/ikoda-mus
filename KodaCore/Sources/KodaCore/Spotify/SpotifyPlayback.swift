@@ -178,7 +178,7 @@ public final class SpotifyPlayback {
 
     /// Transfiere la sesion de Spotify al dispositivo elegido y sigue ahi.
     public func transfer(to deviceId: String) async throws {
-        try await api.play(deviceId: deviceId)
+        try await api.transfer(deviceIds: [deviceId], play: true)
     }
 
     /// Reproduce una pista del catalogo en un dispositivo del ecosistema.

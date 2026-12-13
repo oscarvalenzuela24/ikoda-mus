@@ -33,6 +33,8 @@ final class AppModel {
     let spotifyCatalogue: SpotifyCatalogue
     /// DJ de Spotify con voz dentro de la app (WKWebView + SDK en local, solo iOS).
     let spotifyDJ: SpotifyWebDJController?
+    /// Sesion de Spotify sonando fuera (Alexa/app), reflejada en el reproductor.
+    let spotifyExternal: SpotifyExternalSessionController?
     let lastFM: LastFM
     /// The video player, beside the songs' (Koda/Video).
     let videos: VideoPlayback
@@ -146,6 +148,10 @@ final class AppModel {
         videos = VideoPlayback(music: music)
         let spotifyDJController = Platform.isMac ? nil : SpotifyWebDJController(auth: spotifyAuth, api: spotifyAPI, player: player)
         self.spotifyDJ = spotifyDJController
+        let externalController = Platform.isMac ? nil : SpotifyExternalSessionController(auth: spotifyAuth, api: spotifyAPI, player: player)
+        self.spotifyExternal = externalController
+        externalController?.webDJ = spotifyDJController
+        spotifyDJController?.externalSession = externalController
         // Before profiles the name lived in the defaults and the library at the top of the folder;
         // the roster moves both into the first profile.
         roster = ProfileRoster(root: directory, legacyName: UserDefaults.standard.string(forKey: "koda.profile.name"))
@@ -170,15 +176,18 @@ final class AppModel {
                 _ = await ImagePipeline.shared.image(artwork.url(pixels: 600), pixels: 600)
             }
         })
-        player.onSongStarted = { [library, videos, spotifyDJController] song in
-            // Koda suena: el DJ web cede la escena al momento.
+        player.onSongStarted = { [library, videos, spotifyDJController, externalController] song in
+            // Koda suena: fuera cede la escena al momento (el DJ web para, y
+            // la sesion externa se pausa en su dispositivo para no duplicar).
             spotifyDJController?.stop()
+            externalController?.stop(pauseDevice: true)
             // A song and a video never play over each other.
             videos.pause()
             if settings.savesListeningHistory { library.recordPlay(song) }
         }
-        videos.onWatch = { [library, spotifyDJController] video in
+        videos.onWatch = { [library, spotifyDJController, externalController] video in
             spotifyDJController?.stop()
+            externalController?.stop(pauseDevice: true)
             if settings.savesListeningHistory { library.recordWatch(video) }
         }
         videos.resumePosition = { [library] id in library.videoProgress[id]?.resumeAt }
@@ -330,8 +339,37 @@ final class AppModel {
     }
 
     /// Open Now Playing on one of its panels.
+    /// Manda una reproduccion concreta a un dispositivo y la refleja aqui.
+    func sendToDevice(deviceId: String, name: String? = nil, uris: [String]? = nil, contextUri: String? = nil, positionMs: Int? = nil) async throws {
+        spotifyDJ?.stop()
+        try await spotifyAPI.play(deviceId: deviceId, uris: uris, contextUri: contextUri, positionMs: positionMs)
+        spotifyExternal?.begin(deviceId: deviceId, name: name ?? "")
+    }
+
+    /// Transfiere la sesion de Spotify a un dispositivo (mus: PUT /me/player)
+    /// y la refleja aqui.
+    func transferToDevice(deviceId: String, name: String? = nil) async throws {
+        spotifyDJ?.stop()
+        try await spotifyAPI.transfer(deviceIds: [deviceId], play: true)
+        spotifyExternal?.begin(deviceId: deviceId, name: name ?? "")
+    }
+
+    /// DJ en un dispositivo Spotify (Alexa/app): refleja la sesion aqui.
+    func playDJOnDevice(_ device: SpotifyDevice) async throws {
+        spotifyExternal?.begin(deviceId: device.id, name: device.name)
+        try await spotifyPlayback.playDJ(onDevice: device.id, player: player)
+    }
+
+    /// Al volver a la app: si Spotify ya suena fuera, se adopta en el reproductor.
+    func refreshExternalOnForeground() async {
+        await spotifyExternal?.refreshFromSystem()
+    }
+
+    /// Una sesion externa refleja: el reproductor abre aunque no haya cola local.
+    var nowPlayingExternalActive: Bool { spotifyExternal?.isActive == true }
+
     func showNowPlaying(_ panel: NowPlayingView.Panel) {
-        guard player.current != nil else { return }
+        guard player.current != nil || nowPlayingExternalActive else { return }
         requestedPanel = panel
         isNowPlayingPresented = true
     }

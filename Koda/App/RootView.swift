@@ -20,6 +20,18 @@ struct RootView: View {
     /// `isNowPlayingPresented` mirrors it, for opening and closing from elsewhere.
     @State private var showsNowPlaying = false
 
+    /// El tinte sigue al album que suena: el externo (Alexa/app) manda sobre el local.
+    private var tintColor: Color {
+        if model.settings.mode != .music { return .accentColor }
+        if let ext = model.spotifyExternal, ext.isActive {
+            return ext.palette.palette.accent.readable(in: colorScheme)
+        }
+        if player.current?.artwork != nil {
+            return model.nowPlayingPalette.palette.accent.readable(in: colorScheme)
+        }
+        return .accentColor
+    }
+
     private var showsVideoBar: Bool {
         let videos = model.videos
         return videos.current != nil && !videos.isOnItsPage && (model.settings.mode == .video || videos.isPlaying)
@@ -93,9 +105,7 @@ struct RootView: View {
         // El color por defecto de la app (dock incluido) es el del album que
         // suena, legible en el esquema actual; sin cancion o en modo video,
         // el accent del sistema. mus ya hacia esto con su edge color.
-        .tint(model.settings.mode == .music && player.current?.artwork != nil
-              ? model.nowPlayingPalette.palette.accent.readable(in: colorScheme)
-              : .accentColor)
+        .tint(tintColor)
         // iOS 27 made the automatic edge effect hard: an opaque band under the bars. A soft one
         // blurs content progressively instead. It applies to every scroll view below here.
         // La webview del DJ vive aqui, invisible pero siempre en jerarquia:
@@ -113,11 +123,13 @@ struct RootView: View {
         // still playing in music mode, so it can always be stopped), else the songs' player,
         // which belongs to music mode.
         .modifier(MiniPlayerAccessory(isEnabled: !model.isSelectingSongs
-                                      && (showsVideoBar || (player.current != nil && model.settings.mode == .music) || model.spotifyDJ?.isActive == true)) {
+                                      && (showsVideoBar || (player.current != nil && model.settings.mode == .music) || model.spotifyDJ?.isActive == true || model.spotifyExternal?.isActive == true)) {
             if showsVideoBar {
                 VideoMiniPlayer(playback: model.videos) {
                     if let video = model.videos.current { model.open(.video(video)) }
                 }
+            } else if let ext = model.spotifyExternal, ext.isActive {
+                SpotifyExternalMiniBar(controller: ext)
             } else if let dj = model.spotifyDJ, dj.isActive {
                 SpotifyDJMiniBar(controller: dj)
             } else {

@@ -106,32 +106,36 @@ struct MiniPlayer: View {
 struct PlayPauseButton: View {
     var size: CGFloat
     @Environment(Player.self) private var player
+    @Environment(AppModel.self) private var app
     @State private var taps = 0
 
     var body: some View {
-        Button {
+        let ext = app.spotifyExternal?.isActive == true ? app.spotifyExternal : nil
+        let playing = ext.map { !$0.isPaused } ?? player.wantsToPlay
+        let buffering = ext == nil && player.isBuffering
+        return Button {
             taps += 1
             player.togglePlayPause(from: "the play button")
         } label: {
             ZStack {
-                Image(systemName: player.wantsToPlay ? "pause.fill" : "play.fill")
-                    .font(.scaledSystem(size: player.isBuffering ? size * 0.72 : size))
-                    .opacity(player.isBuffering ? 0.75 : 1)
+                Image(systemName: playing ? "pause.fill" : "play.fill")
+                    .font(.scaledSystem(size: buffering ? size * 0.72 : size))
+                    .opacity(buffering ? 0.75 : 1)
                     .contentTransition(.symbolEffect(.replace.downUp))
-                if player.isBuffering {
+                if buffering {
                     BufferingRing(lineWidth: size > 30 ? 3 : 2)
                         .padding(size > 30 ? 4 : 3)
                         .transition(.scale(scale: 0.6).combined(with: .opacity))
                 }
             }
             .frame(width: size * 1.8, height: size * 1.8)
-            .animation(.spring(response: 0.35, dampingFraction: 0.75), value: player.isBuffering)
+            .animation(.spring(response: 0.35, dampingFraction: 0.75), value: buffering)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .disabled(player.current == nil)
+        .disabled(ext == nil && player.current == nil)
         .sensoryFeedback(.impact(weight: .medium), trigger: taps)
-        .accessibilityLabel(player.wantsToPlay ? "Pause" : "Play")
-        .accessibilityValue(player.isBuffering ? "Loading" : "")
+        .accessibilityLabel(playing ? "Pause" : "Play")
+        .accessibilityValue(buffering ? "Loading" : "")
     }
 }

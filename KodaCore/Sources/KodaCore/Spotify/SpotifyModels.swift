@@ -67,8 +67,17 @@ public struct SpotifyPlaybackState: Sendable {
     public var isPlaying: Bool
     public var deviceId: String
     public var deviceName: String
+    /// Portada del item (album o show), para reflejarlo en el reproductor.
+    public var artworkURL: URL?
+    public var albumTitle: String?
+    public var shuffleState: Bool
+    /// "off" | "context" | "track"
+    public var repeatState: String
+    public var contextUri: String?
+    public var deviceVolumePercent: Int?
 
-    public init(trackId: String, title: String, artistLine: String, durationMs: Double, progressMs: Double, isPlaying: Bool, deviceId: String, deviceName: String) {
+    public init(trackId: String, title: String, artistLine: String, durationMs: Double, progressMs: Double, isPlaying: Bool, deviceId: String, deviceName: String,
+                artworkURL: URL? = nil, albumTitle: String? = nil, shuffleState: Bool = false, repeatState: String = "off", contextUri: String? = nil, deviceVolumePercent: Int? = nil) {
         self.trackId = trackId
         self.title = title
         self.artistLine = artistLine
@@ -77,6 +86,12 @@ public struct SpotifyPlaybackState: Sendable {
         self.isPlaying = isPlaying
         self.deviceId = deviceId
         self.deviceName = deviceName
+        self.artworkURL = artworkURL
+        self.albumTitle = albumTitle
+        self.shuffleState = shuffleState
+        self.repeatState = repeatState
+        self.contextUri = contextUri
+        self.deviceVolumePercent = deviceVolumePercent
     }
 
     public var progressFraction: Double {
