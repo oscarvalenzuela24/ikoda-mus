@@ -94,7 +94,7 @@ struct SyncedLyrics: View {
                         ForEach(lines) { line in
                             let isCurrent = line.id == current && interlude == nil
                             LyricRow(line: line, isCurrent: isCurrent, distance: current.map { abs(line.id - $0) } ?? line.id + 1,
-                                     hasDuet: hasDuet, offset: offset, style: LyricsStyle(app.settings), player: player,
+                                     hasDuet: hasDuet, offset: offset, style: LyricsStyle(app.settings, accent: app.nowPlayingPalette.palette.accent), player: player,
                                      extra: extra(for: line))
                                 .id(line.id)
                                 .contentShape(.rect)
@@ -347,6 +347,9 @@ struct LyricRow: View {
     var extra: String? = nil
     @Environment(\.colorScheme) private var colorScheme
 
+    /// Lo cantado en el color del album, legible en este esquema.
+    private var sungColor: Color { style.activeColor.readable(in: colorScheme) }
+
     nonisolated static let defaultFontSize: CGFloat = 30
     /// Where the line sits: every line on the left unless Duet Sides is on.
     private var voice: LyricVoice { style.duetSides && line.voice == .duet ? .duet : .lead }
@@ -374,7 +377,7 @@ struct LyricRow: View {
                 // copy is fully inked (the row's own fade dims it), so a crossfade under the row's
                 // spring lit the whole line for a moment before it filled from its first word.
                 if isCurrent {
-                    KaraokeLine(line: line, offset: offset, alignment: alignment, style: style, player: player)
+                    KaraokeLine(line: line, offset: offset, alignment: alignment, style: style, player: player, sungColor: sungColor)
                         .transition(.identity)
                 } else {
                     VStack(alignment: alignment, spacing: 6) {
@@ -397,9 +400,10 @@ struct LyricRow: View {
             } else {
                 Text(line.text.isEmpty ? "♪" : line.text)
                     .font(style.font)
+                    .foregroundStyle(isCurrent ? sungColor : Color.primary)
                     .multilineTextAlignment(voice == .duet ? .trailing : voice == .together ? .center : .leading)
                     // Line-timed lyrics light as a whole line; no word fill is invented for them.
-                    .shadow(color: .white.opacity(isCurrent && colorScheme == .dark ? 0.35 : 0), radius: isCurrent ? 14 : 0)
+                    .shadow(color: sungColor.opacity(isCurrent && colorScheme == .dark ? 0.35 : 0), radius: isCurrent ? 14 : 0)
             }
             if let extra {
                 Text(extra)
@@ -434,6 +438,7 @@ private struct KaraokeLine: View {
     let alignment: HorizontalAlignment
     let style: LyricsStyle
     let player: Player
+    let sungColor: Color
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var motion: Bool { style.motion && !reduceMotion }
@@ -444,14 +449,14 @@ private struct KaraokeLine: View {
             VStack(alignment: alignment, spacing: 6) {
                 WordFlow(alignment: alignment, spacing: style.spacing) {
                     ForEach(Array(line.words.enumerated()), id: \.offset) { _, word in
-                        KaraokeWord(word: word, time: time, font: style.font, lift: motion ? 2.5 : 0, swells: motion)
+                        KaraokeWord(word: word, time: time, font: style.font, lift: motion ? 2.5 : 0, swells: motion, sungColor: sungColor)
                             .layoutValue(key: SpaceAfter.self, value: word.spaceAfter)
                     }
                 }
                 if style.showsBackingVocals, !line.background.isEmpty {
                     WordFlow(alignment: alignment, spacing: style.backgroundSpacing) {
                         ForEach(Array(line.background.enumerated()), id: \.offset) { _, word in
-                            KaraokeWord(word: word, time: time, font: style.backgroundFont, lift: motion ? 1.5 : 0, swells: false)
+                            KaraokeWord(word: word, time: time, font: style.backgroundFont, lift: motion ? 1.5 : 0, swells: false, sungColor: sungColor)
                                 .layoutValue(key: SpaceAfter.self, value: word.spaceAfter)
                         }
                     }
@@ -470,6 +475,8 @@ private struct KaraokeWord: View {
     let font: Font
     var lift: CGFloat
     var swells: Bool
+    /// Color del album para lo ya cantado; lo no cantado sigue atenuado.
+    var sungColor: Color
     @Environment(\.colorScheme) private var colorScheme
 
     /// How long a word takes to rise, in seconds; it keeps rising after the next word starts, so a line moves as a ripple.
@@ -492,12 +499,12 @@ private struct KaraokeWord: View {
             .overlay {
                 Text(word.text)
                     .font(font)
-                    .foregroundStyle(Color.primary)
+                    .foregroundStyle(sungColor)
                     .fixedSize()
                     .mask { FillMask(progress: fill) }
             }
             // A glow only on dark colours; on a light page it would be a grey smudge.
-            .shadow(color: .white.opacity(colorScheme == .dark ? 0.55 * sustain : 0), radius: 12 * sustain)
+            .shadow(color: sungColor.opacity(colorScheme == .dark ? 0.55 * sustain : 0), radius: 12 * sustain)
             .scaleEffect(1 + 0.045 * sustain, anchor: .bottom)
             .offset(y: -lift * eased)
     }
@@ -623,13 +630,16 @@ struct LyricsStyle {
     var motion: Bool
     var showsBackingVocals: Bool
     var duetSides: Bool
+    /// Color del album de la cancion: tiñe la linea cantada (legible segun esquema).
+    var activeColor: Color
 
     @MainActor
-    init(_ settings: AppSettings) {
+    init(_ settings: AppSettings, accent: Color) {
         fontSize = settings.lyricsSize.fontSize
         motion = settings.lyricsMotion
         showsBackingVocals = settings.showsBackingVocals
         duetSides = settings.duetSides
+        activeColor = accent
     }
 
     var font: Font { .system(size: fontSize, weight: .bold) }

@@ -4,6 +4,7 @@ import SwiftUI
 struct RootView: View {
     @Environment(AppModel.self) private var model
     @Environment(Player.self) private var player
+    @Environment(\.colorScheme) private var colorScheme
     @State private var homePath: [Route] = []
     @State private var radioPath: [Route] = []
     @State private var libraryPath: [Route] = []
@@ -89,6 +90,12 @@ struct RootView: View {
             if model.selectedTab.mode != mode { model.selectedTab = mode == .music ? .home : .videos }
         }
         .tabBarMinimizeBehavior(.onScrollDown)
+        // El color por defecto de la app (dock incluido) es el del album que
+        // suena, legible en el esquema actual; sin cancion o en modo video,
+        // el accent del sistema. mus ya hacia esto con su edge color.
+        .tint(model.settings.mode == .music && player.current?.artwork != nil
+              ? model.nowPlayingPalette.palette.accent.readable(in: colorScheme)
+              : .accentColor)
         // iOS 27 made the automatic edge effect hard: an opaque band under the bars. A soft one
         // blurs content progressively instead. It applies to every scroll view below here.
         .scrollEdgeEffectStyle(.soft, for: .all)

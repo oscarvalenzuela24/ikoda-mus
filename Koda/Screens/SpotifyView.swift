@@ -363,7 +363,11 @@ struct SpotifyPlaylistDetailView: View {
         do {
             tracks = try await app.spotifyAPI.playlistTracks(id: playlist.id)
         } catch {
-            loadError = error.localizedDescription
+            if case .http(403, _)? = error as? SpotifyError {
+                loadError = "Spotify no deja listar las pistas de esta playlist con esta app. Puedes reproducirla en un dispositivo con los botones de arriba.\n" + error.localizedDescription
+            } else {
+                loadError = error.localizedDescription
+            }
         }
         devices = (try? await app.spotifyAPI.devices()) ?? []
     }

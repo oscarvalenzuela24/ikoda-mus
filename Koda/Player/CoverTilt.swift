@@ -81,8 +81,8 @@ final class CoverTiltService {
         // Relativo a la postura al activar, con zona muerta y tope por eje.
         // Signos como en la referencia probada en dispositivo: pitch (alrededor
         // del eje horizontal) invierte, roll (vertical) suma.
-        let relPitch = shaped(pitchDeg - basePitch, limit: 9, scale: -0.24)
-        let relRoll = shaped(rollDeg - baseRoll, limit: 11, scale: 0.29)
+        let relPitch = shaped(pitchDeg - basePitch, limit: 12, scale: -0.32)
+        let relRoll = shaped(rollDeg - baseRoll, limit: 14, scale: 0.36)
         smoothPitch += (relPitch - smoothPitch) * 0.2
         smoothRoll += (relRoll - smoothRoll) * 0.2
         // Solo se publica si el cambio se ve: quieto no redibuja nada.

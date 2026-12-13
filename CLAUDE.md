@@ -33,7 +33,8 @@ KodaCore/            Swift package: everything below the UI (has tests)
   Spotify/           capa Spotify de mus (fork personal): SpotifyAuth (OAuth PKCE, tokens en Keychain con
                      respaldo en archivo; Client ID del usuario, redirect koda-spotify://callback), SpotifyAPIClient
                      (Web API: dispositivos Connect/Alexa, transporte, catalogo, busqueda), SpotifyPlayback
-                     (SpotifyTrack -> Song resolviendo en YouTube Music con puntuacion; DJ oficial local y en dispositivo)
+                     (SpotifyTrack -> Song resolviendo en YouTube Music con puntuacion; DJ oficial local y en dispositivo;
+                     listas via /playlists/{id}/items: /tracks fue eliminado en Feb-2026 y devuelve 403)
   SmartCrop/         portadas extendidas de mus: ArtworkHybridV12 (decision Vision por portada) + ArtworkVideo
                      (composer + clips 1x1/3x4), SmartCropLoader (fachada: genera en segundo plano, nombra art-<hash>_*)
   Discord/           Rich Presence on the Mac: DiscordActivity (card + wire format), DiscordIPCConnection (socket), DiscordPresence (when to show)

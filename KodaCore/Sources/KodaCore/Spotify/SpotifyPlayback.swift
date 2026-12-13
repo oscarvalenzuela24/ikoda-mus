@@ -109,7 +109,9 @@ public final class SpotifyPlayback {
             // (403 de politica): la sesion aqui se arma desde Me gusta, que
             // sigue siendo catalogo de Spotify resuelto en local.
             if case .http(let code, _) = error, code == 403 || code == 404 {
-                let liked = (try? await api.likedTracks(maxPages: 2)) ?? []
+                // Si Me gusta tambien falla, su error es el que se enseña:
+                // es la causa vigente, no la playlist del DJ.
+                let liked = try await api.likedTracks(maxPages: 2)
                 guard !liked.isEmpty else { throw error }
                 tracks = liked
             } else {

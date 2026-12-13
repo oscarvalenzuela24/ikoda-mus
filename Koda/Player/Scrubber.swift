@@ -10,6 +10,7 @@ import SwiftUI
 /// only this bar redraws as the song plays, never the screen around it.
 struct Scrubber: View {
     @Environment(Player.self) private var player
+    @Environment(AppModel.self) private var app
     @State private var dragFraction: Double?
     /// Where the bar was when the finger came down.
     @State private var dragStart: Double?
@@ -21,6 +22,10 @@ struct Scrubber: View {
             let duration = max(player.duration, 1)
             let fraction = dragFraction ?? min(1, player.position(at: context.date) / duration)
             let mixing = player.mixing
+            // mus: lo reproducido nace del color del album y se funde a blanco
+            // en la cabeza. El degradado abarca solo lo ya reproducido, asi el
+            // final siempre es blanco como hasta ahora.
+            let elapsedStart = app.nowPlayingPalette.palette.accent.readable(in: .dark)
             VStack(spacing: 6) {
                 GeometryReader { geometry in
                     let width = geometry.size.width
@@ -32,7 +37,10 @@ struct Scrubber: View {
                             Capsule().fill(.white.opacity(0.45 * (1 - progress)))
                                 .frame(width: max(0, width * mixing.outgoingFraction(at: context.date)))
                         }
-                        Capsule().fill(.white.opacity(dragFraction == nil ? 0.85 : 1))
+                        Capsule().fill(LinearGradient(
+                            colors: [elapsedStart.opacity(dragFraction == nil ? 0.85 : 1),
+                                     Color.white.opacity(dragFraction == nil ? 0.85 : 1)],
+                            startPoint: .leading, endPoint: .trailing))
                             .frame(width: max(0, width * fraction))
                     }
                     // Light runs along the bar while the song loads or the network catches up.

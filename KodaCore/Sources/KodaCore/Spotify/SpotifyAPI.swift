@@ -143,7 +143,7 @@ public final class SpotifyAPIClient {
                 let images = (p["images"] as? [[String: Any]]) ?? []
                 let owner = ((p["owner"] as? [String: Any])?["display_name"] as? String) ?? ""
                 out.append(SpotifyPlaylist(id: id, name: name, detail: owner.isEmpty ? nil : owner,
-                                           trackCount: ((p["tracks"] as? [String: Any])?["total"] as? Int),
+                                           trackCount: ((p["items"] as? [String: Any])?["total"] as? Int) ?? ((p["tracks"] as? [String: Any])?["total"] as? Int),
                                            artworkURL: (images.first?["url"] as? String).flatMap(URL.init(string:))))
             }
             if items.isEmpty || obj["next"] as? String == nil || obj["next"] is NSNull { break }
@@ -178,10 +178,14 @@ public final class SpotifyAPIClient {
         var tracks: [SpotifyTrack] = []
         var offset = 0
         for _ in 0..<maxPages {
-            let obj = try await request("/playlists/\(id)/tracks?limit=100&offset=\(offset)")
+            // Feb-2026: /playlists/{id}/tracks fue ELIMINADO (devuelve 403 pelado);
+            // el sucesor es /items y el campo paso de track a item. Se aceptan
+            // ambos nombres por si la API vieja responde en cuentas antiguas.
+            let obj = try await request("/playlists/\(encode(id))/items?limit=100&offset=\(offset)")
             let items = (obj["items"] as? [[String: Any]]) ?? []
             for it in items {
-                if let t = Self.parseTrack(it["track"] as? [String: Any]) { tracks.append(t) }
+                let raw = (it["item"] as? [String: Any]) ?? (it["track"] as? [String: Any])
+                if let t = Self.parseTrack(raw) { tracks.append(t) }
             }
             if items.isEmpty || obj["next"] as? String == nil || obj["next"] is NSNull { break }
             offset += items.count
@@ -190,7 +194,8 @@ public final class SpotifyAPIClient {
     }
 
     public func searchTracks(_ query: String, limit: Int = 20) async throws -> [SpotifyTrack] {
-        let obj = try await request("/search?q=\(encode(query))&type=track&limit=\(limit)")
+        // Feb-2026: el maximo de busqueda bajo de 50 a 10.
+        let obj = try await request("/search?q=\(encode(query))&type=track&limit=\(min(limit, 10))")
         let tracks = ((obj["tracks"] as? [String: Any])?["items"] as? [[String: Any]]) ?? []
         return tracks.compactMap { Self.parseTrack($0) }
     }
