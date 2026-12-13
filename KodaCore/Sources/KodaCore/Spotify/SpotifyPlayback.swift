@@ -167,17 +167,14 @@ public final class SpotifyPlayback {
                 if self.playGeneration == generation { player.queueReserved = false }
             }
             var expected: Set<String> = [firstSongID]
-            func queueIsOurs() -> Bool {
-                guard self.playGeneration == generation else { return false }
-                let ids = Set(([player.current?.id].compactMap { $0 }) + player.upcoming.map(\.song.id))
-                return !ids.isDisjoint(with: expected)
-            }
             var index = 0
             while index < rest.count {
-                guard queueIsOurs() else { return }
+                guard self.playGeneration == generation,
+                      !Set(([player.current?.id].compactMap { $0 }) + player.upcoming.map(\.song.id)).isDisjoint(with: expected) else { return }
                 let chunk = Array(rest[index..<min(index + 8, rest.count)])
                 let songs = await self.resolveQueue(chunk)
-                guard queueIsOurs() else { return }
+                guard self.playGeneration == generation,
+                      !Set(([player.current?.id].compactMap { $0 }) + player.upcoming.map(\.song.id)).isDisjoint(with: expected) else { return }
                 if !songs.isEmpty {
                     player.addToQueue(songs)
                     expected.formUnion(songs.map(\.id))
