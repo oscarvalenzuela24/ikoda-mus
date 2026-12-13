@@ -443,7 +443,7 @@ enum AppTab: Hashable {
 
     var mode: AppSettings.Mode {
         switch self {
-        case .home, .radio, .library, .search: .music
+        case .home, .radio, .library, .search, .spotify: .music
         case .videos, .subscriptions, .watched, .videoSearch: .video
         }
     }

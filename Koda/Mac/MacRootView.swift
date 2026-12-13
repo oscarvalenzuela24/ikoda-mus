@@ -203,6 +203,9 @@ struct MacRootView: View {
                     section = .search
                 }
                 searchFocused = true
+            case .spotify:
+                // Spotify lives on the iPhone tabs; the Mac sidebar has no place for it yet.
+                break
             }
         }
         .onChange(of: model.requestedMacSection) { _, requested in

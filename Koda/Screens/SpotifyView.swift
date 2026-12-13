@@ -65,7 +65,10 @@ struct SpotifyView: View {
     @ViewBuilder
     private var connectedSections: some View {
         Section {
-            LabeledContent(auth.accountName.isEmpty ? "Spotify Premium" : auth.accountName, systemImage: "person.crop.circle.fill")
+            HStack {
+                Image(systemName: "person.crop.circle.fill")
+                Text(auth.accountName.isEmpty ? "Spotify Premium" : auth.accountName)
+            }
             Button(role: .destructive) {
                 auth.disconnect()
                 playlists = []; devices = []; liked = []
