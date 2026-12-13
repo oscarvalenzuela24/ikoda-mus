@@ -15,6 +15,10 @@ struct NowPlayingView: View {
     @State private var panel: Panel = .artwork
     @Namespace private var artworkSpace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    /// Inclinacion 3D de la portada (mus §81 / referencia Onda): servicio en
+    /// hoja del arbol para que sus 20 Hz no reevalen todo el reproductor.
+    @State private var coverTilt = CoverTiltService()
     /// Room for the cover and the lyrics or queue side by side: a Mac window, an iPad in landscape.
     @State private var isWide = false
     /// The album's tall loop is ready to show.
@@ -25,6 +29,16 @@ struct NowPlayingView: View {
     /// across the top of the one-column player while its cover page is open, and down the whole
     /// cover column of the wide one, beside lyrics or Up Next too.
     private var showsMotionArt: Bool { hasTallArt && (isWide || panel == .artwork) }
+
+    /// La inclinacion solo vive en vertical, en el panel de la portada y sin
+    /// Reduced Motion; el servicio ademas se para sin app activa (mus §81).
+    private var tiltAllowed: Bool {
+        app.settings.tiltArtworkEnabled && !isWide && panel == .artwork && !showsMotionArt && !reduceMotion && scenePhase == .active
+    }
+
+    private func syncCoverTilt() {
+        if tiltAllowed { coverTilt.start() } else { coverTilt.stop() }
+    }
 
     /// The wide player's controls sit over the art's middle while lyrics or Up Next are beside it.
     private var sideArtWidth: CGFloat { SideMotionArt.width(in: size, beside: panel != .artwork) }
@@ -57,6 +71,14 @@ struct NowPlayingView: View {
         .foregroundStyle(.white)
         .environment(\.colorScheme, .dark)
         .onChange(of: player.current == nil) { _, isEmpty in if isEmpty { close() } }
+        .onAppear { syncCoverTilt() }
+        .onDisappear { coverTilt.stop() }
+        .onChange(of: panel) { _, _ in syncCoverTilt() }
+        .onChange(of: isWide) { _, _ in syncCoverTilt() }
+        .onChange(of: showsMotionArt) { _, _ in syncCoverTilt() }
+        .onChange(of: reduceMotion) { _, _ in syncCoverTilt() }
+        .onChange(of: scenePhase) { _, _ in syncCoverTilt() }
+        .onChange(of: app.settings.tiltArtworkEnabled) { _, _ in syncCoverTilt() }
         .onChange(of: app.requestedPanel, initial: true) { _, requested in
             guard let requested else { return }
             app.requestedPanel = nil
@@ -230,9 +252,13 @@ struct NowPlayingView: View {
         // The animated cover plays only at full size, as in Music, not in the lyrics and queue header.
         return MixingCovers(artwork: player.current?.artwork, mixing: player.mixing, cornerRadius: radius,
                             animated: big && !showsMotionArt ? player.current : nil, isPlaying: player.wantsToPlay)
+            // Inclinacion 3D en vertical solo (recorta con su radio, brillo y
+            // rota; desactivada es el recorte de siempre). Va ANTES del
+            // matchedGeometryEffect: el marco que viaja entre panel y header
+            // queda sin rotar, la rotacion es solo visual.
             // While the song loads the cover waits a little small, then settles to full size
             // the moment sound starts. Nothing is drawn over the art itself.
-            .clipShape(.rect(cornerRadius: radius, style: .continuous))
+            .modifier(CoverTiltModifier(service: coverTilt, enabled: tiltAllowed, radius: radius))
             .shadow(color: .black.opacity(big ? (isLoadingSong ? 0.2 : 0.35) : 0.25), radius: big ? 30 : 8, y: big ? 18 : 4)
             // The cover breathes back when paused, like a record lifted off.
             .scaleEffect(big ? (player.wantsToPlay ? (isLoadingSong ? 0.93 : 1) : 0.84) : 1)

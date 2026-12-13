@@ -123,6 +123,9 @@ final class AppSettings {
     /// Smart Crop (de mus): when Apple Music has no animated loop for the album, Koda builds
     /// the 1x1/3x4 clip from the still cover itself, so every cover animates. On by default.
     var smartArtworkEnabled: Bool { didSet { defaults.set(smartArtworkEnabled, forKey: Keys.smartArtwork) } }
+    /// La portada de Now Playing en vertical reacciona a la inclinacion del
+    /// iPhone (mus §81). ON por defecto; iOS solo, respeta Reduce Motion.
+    var tiltArtworkEnabled: Bool { didSet { defaults.set(tiltArtworkEnabled, forKey: Keys.tiltArtwork) } }
     /// SponsorBlock: skip sponsor, self-promotion and subscribe-reminder parts of videos. Off by
     /// default: it asks an outside service (with only a hash prefix of the video's id).
     var skipsSponsors: Bool { didSet { defaults.set(skipsSponsors, forKey: Keys.sponsorBlock) } }
@@ -188,6 +191,7 @@ final class AppSettings {
         static let animatedArt = "koda.player.animatedArt"
         static let smartArtwork = "koda.smartcrop.enabled"
         static let animatedArtOffMigrated = "koda.player.animatedArt.offByFork"
+        static let tiltArtwork = "koda.player.tiltArtwork"
         static let homeCharts = "koda.home.charts"
         static let homeMix = "koda.home.mix"
         static let videoHoverPreview = "koda.video.hoverPreview"
@@ -230,6 +234,7 @@ final class AppSettings {
             d.set(true, forKey: Keys.animatedArtOffMigrated)
         }
         smartArtworkEnabled = d.object(forKey: Keys.smartArtwork) as? Bool ?? true
+        tiltArtworkEnabled = d.object(forKey: Keys.tiltArtwork) as? Bool ?? true
         showsChartsOnHome = d.object(forKey: Keys.homeCharts) as? Bool ?? true
         showsMixOnHome = d.object(forKey: Keys.homeMix) as? Bool ?? true
         previewsVideosOnHover = d.object(forKey: Keys.videoHoverPreview) as? Bool ?? true

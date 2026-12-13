@@ -130,6 +130,9 @@ struct SettingsView: View {
                     Toggle(isOn: $settings.smartArtworkEnabled) {
                         SettingLabel("Portadas Smart Crop", systemImage: "crop", tint: .orange)
                     }
+                    Toggle(isOn: $settings.tiltArtworkEnabled) {
+                        SettingLabel("Inclinación de la portada", systemImage: "gyroscope", tint: .indigo)
+                    }
                 } header: {
                     Text("Look and Feel")
                 } footer: {
