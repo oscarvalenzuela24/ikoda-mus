@@ -329,7 +329,7 @@ final class SpotifyWebDJController {
         tokenForceRefresh = false
         let previous = supplyChain
         supplyChain = Task { @MainActor in
-            _ = previous?.value
+            if let previous { _ = await previous.value }
             do {
                 let token = try await auth.accessToken(forceRefresh: force)
                 guard let encoded = try? JSONEncoder().encode(token),
