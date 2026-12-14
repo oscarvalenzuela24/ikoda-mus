@@ -101,6 +101,10 @@ enum ArtworkComposer {
             // analizaban dos veces). Sin crop seguro -> canvas ambiental íntegro.
             let decision = givenDecision ?? ArtworkHybridV12.analyze(cg, targetAspect: size.width / size.height, allowVision: !isBackgrounded)
             if fullBleed && isBackgrounded && !decision.useCrop { return nil } // no corromper el _12b con ambiental
+            // Smart Crop SIEMPRE recorta en vertical: con decision de crop se usa
+            // tal cual; sin ella (rechazo final del motor, que ya devuelve el
+            // recorte centrado como useCrop) el ambiental solo queda para
+            // provisionales de fondo, que el loader finaliza en primer plano.
             if decision.useCrop, let fb = aspectFill(cg, size: size, offX: decision.offX, offY: decision.offY) {
                 return Layers(cover: fb, ext: fb, extSoft: nil, fullBleed: true, anchorX: decision.anchorX, anchorY: decision.anchorY, zoomFactor: decision.zoom)
             }

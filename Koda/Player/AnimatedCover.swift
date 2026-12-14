@@ -12,6 +12,9 @@ import UIKit
 /// in once the loop's first frame is ready, moves while the music plays and holds its frame
 /// while paused. With no animated cover, the setting off, or animated images turned off in
 /// Accessibility, nothing is drawn and the still cover shows as always.
+/// Loops de Apple dentro de la app: DESACTIVADOS a proposito (el arte animado
+/// es solo de la Lock Screen, pedido en dispositivo). Se conserva la vista para
+/// no tocar la cadena de floatingArtwork, pero `find()` nunca encuentra loop.
 struct AnimatedCover: View {
     let song: Song?
     let isPlaying: Bool
@@ -63,27 +66,12 @@ struct AnimatedCover: View {
     }
 
     private func find() async {
-        let setting = app.settings.animatedArt
-        guard let song, playsAnimatedImages else {
-            show(nil)
-            return
-        }
-        // Another album's loop never lingers over this song's cover while its own is looked for.
-        // A song that arrived without its album may still have a cover known by its id.
-        if song.album?.id == nil || loop?.album != song.album?.id { show(nil) }
-        // En la app la portada es el album tal cual, sin extender: lo
-        // extendido (Smart Crop) es solo del Lock Screen. Aqui dentro solo
-        // animan los loops de Apple, y solo si el usuario los activa.
-        guard setting != .off,
-              let covers = await app.motionArtwork.covers(for: song, allowsCellular: setting.allowsCellular),
-              covers.masters[shape] != nil,
-              let file = await app.motionArtwork.loop(covers, shape: shape, pixels: AnimatedCover.pixels,
-                                                       allowsCellular: setting.allowsCellular),
-              !Task.isCancelled else {
-            if !Task.isCancelled { show(nil) }
-            return
-        }
-        show(Loop(album: song.album?.id ?? "apple:\(covers.albumID)", file: file))
+        // En la app la portada va SIEMPRE tal cual (estatica): ni Smart Crop ni
+        // loops de Apple dentro. El arte animado (Apple y Smart Crop) es solo de
+        // la Lock Screen (LockScreenAnimatedArt). Por eso find() ya no busca
+        // nada: la vista queda montada en la cadena pero nunca dibuja loop, y
+        // el ajuste Animated Art solo gobierna la Lock Screen.
+        if loop != nil { show(nil) }
     }
 
     private func show(_ next: Loop?) {

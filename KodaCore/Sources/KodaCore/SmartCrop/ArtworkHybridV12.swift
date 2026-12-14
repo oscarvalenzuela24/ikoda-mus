@@ -601,6 +601,12 @@ enum ArtworkHybridV12 {
         let guardVeto = structure?.guardVetoes(mapWidth: mapWidth, mapHeight: mapHeight)
 
         func rejected(_ reason: String, _ regs: [Region], provisional: Bool = false) -> Decision {
+            // CORTE SEGURO (pedido en dispositivo): Smart Crop SIEMPRE recorta a
+            // 3:4. Si la ventana conjunta no paso la verificacion (caras/texto en
+            // las franjas), el respaldo es el recorte CENTRADO, no el canvas
+            // ambiental con blur arriba/abajo. Las regiones siguen calculando el
+            // fade superior seguro para la variante ambiental (mus §69), pero el
+            // recorte centrado manda como final (y se persiste como tal).
             // Margen superior libre de regiones críticas (coordenadas Vision: y=1 arriba).
             let criticalTopMaxY = regs
                 .filter { ($0.kind.isCritical || $0.kind == .minorText) && $0.rect.maxY > 0.62 }
@@ -617,7 +623,7 @@ enum ArtworkHybridV12 {
                 hasTopTextOrFace = false
             }
             return store(Decision(
-                useCrop: false,
+                useCrop: true,
                 offX: centered.offX, offY: centered.offY,
                 anchorX: 0.5, anchorY: 0.5, zoom: 1,
                 confidence: vision.confidence,
