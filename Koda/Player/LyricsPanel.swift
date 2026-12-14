@@ -51,7 +51,7 @@ struct LyricsPanel: View {
                         state = .loading
                         reloadTick += 1
                     }
-                    .font(.scaled(.subheadline.weight(.semibold)))
+                    .font(.scaled(.subheadline).weight(.semibold))
                 }
             case .loaded(.plain(let text)?):
                 ScrollView {
