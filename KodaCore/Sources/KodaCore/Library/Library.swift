@@ -654,14 +654,21 @@ public final class Library {
         let version = libraryClock.next()
         let snapshot = snapshot()
         let clock = libraryClock
-        Task.detached(priority: .utility) {
+        let writeTask = Task.detached(priority: .utility) { () -> Bool in
             try? await Task.sleep(for: .milliseconds(400))
-            guard clock.isNewest(version), let data = try? JSONEncoder().encode(snapshot), clock.isNewest(version) else { return }
-            try? data.write(to: file, options: .atomic)
+            guard clock.isNewest(version), let data = try? JSONEncoder().encode(snapshot), clock.isNewest(version) else { return false }
+            do {
+                try data.write(to: file, options: .atomic)
+                return true
+            } catch {
+                return false
+            }
         }
         Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(500))
-            if self?.libraryClock.isNewest(version) == true { self?.pendingLibrary = false }
+            // El pending solo se limpia cuando la escritura termino de verdad
+            // (antes a los 500 ms fijos: un encode lento dejaba a flush() sin escribir).
+            guard await writeTask.value, self?.libraryClock.isNewest(version) == true else { return }
+            self?.pendingLibrary = false
         }
     }
 
@@ -671,14 +678,19 @@ public final class Library {
         let version = historyClock.next()
         let events = history
         let clock = historyClock
-        Task.detached(priority: .utility) {
+        let writeTask = Task.detached(priority: .utility) { () -> Bool in
             try? await Task.sleep(for: .milliseconds(400))
-            guard clock.isNewest(version), let data = try? JSONEncoder().encode(events), clock.isNewest(version) else { return }
-            try? data.write(to: historyFile, options: .atomic)
+            guard clock.isNewest(version), let data = try? JSONEncoder().encode(events), clock.isNewest(version) else { return false }
+            do {
+                try data.write(to: historyFile, options: .atomic)
+                return true
+            } catch {
+                return false
+            }
         }
         Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(500))
-            if self?.historyClock.isNewest(version) == true { self?.pendingHistory = false }
+            guard await writeTask.value, self?.historyClock.isNewest(version) == true else { return }
+            self?.pendingHistory = false
         }
     }
 

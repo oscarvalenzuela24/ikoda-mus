@@ -18,6 +18,12 @@ public final class SpotifyPlayback {
     @ObservationIgnored private var cache: [String: Song] = [:]
     /// Ultimo error de busqueda (distingue "sin version" de "YouTube no respondia").
     public private(set) var lastResolveError: String?
+    /// Indice inverso cancion->track (antes: barrido+sort de toda la cache por llamada).
+    @ObservationIgnored private var reverseCache: [String: String] = [:]
+    /// Cortocircuito por lote: tras un 429/botCheck persistente no se sigue
+    /// machacando YouTube con el resto de la ventana (hasta 60 pistas x 6
+    /// busquedas). Se reinicia al entrar en cada lote/trozo.
+    @ObservationIgnored private var rateLimitAbort = false
     /// Generacion de la ultima orden: lo resuelto en segundo plano solo se
     /// encola si su orden sigue vigente. Se incrementa AL ENTRAR, asi manda
     /// el ultimo toque, no el ultimo en terminar de resolver.
@@ -42,51 +48,69 @@ public final class SpotifyPlayback {
         let queries = ["\(track.artistLine) \(track.title)", track.title]
         var seen: Set<String> = []
         var sawError: String?
+        var sawRateLimit = false
         for query in queries where !query.isEmpty {
-            let (results, error) = await searchWithRetry(query, filter: .songs)
+            let (results, error, failure) = await searchWithRetry(query, filter: .songs)
             if let error { sawError = error }
+            if failure == .rateLimited || failure == .botCheck { sawRateLimit = true }
             guard let results else { continue }
             let fresh = results.songs.filter { seen.insert($0.id).inserted }
             if let song = Self.bestMatch(fresh, for: track) {
                 let enriched = await enrich(song, track: track)
-                cache[track.id] = enriched
+                storeInCache(enriched, for: track.id)
                 lastResolveError = nil
                 return enriched
             }
         }
-        let (allResults, allError) = await searchWithRetry(track.title, filter: .all)
+        let (allResults, allError, allFailure) = await searchWithRetry(track.title, filter: .all)
         if let allError { sawError = allError }
+        if allFailure == .rateLimited || allFailure == .botCheck { sawRateLimit = true }
         if let allResults {
             let pool = (allResults.topSongs + allResults.songs).filter { seen.insert($0.id).inserted }
             if let song = Self.bestMatch(pool, for: track) {
                 let enriched = await enrich(song, track: track)
-                cache[track.id] = enriched
+                storeInCache(enriched, for: track.id)
                 lastResolveError = nil
                 return enriched
             }
         }
+        if sawRateLimit { rateLimitAbort = true }
         lastResolveError = sawError
         return nil
+    }
+
+    /// Guarda en cache (+indice inverso, con tope para sesiones largas).
+    private func storeInCache(_ song: Song, for trackId: String) {
+        cache[trackId] = song
+        let existing = reverseCache[song.id]
+        if existing == nil || trackId < existing! { reverseCache[song.id] = trackId }
+        if cache.count > 1024 {
+            for key in Array(cache.keys.prefix(256)) {
+                if let evicted = cache.removeValue(forKey: key), reverseCache[evicted.id] == key {
+                    reverseCache.removeValue(forKey: evicted.id)
+                }
+            }
+        }
     }
 
     /// Una busqueda con UN reintento corto si LANZA (red/429): un fallo
     /// transitorio no debe leerse como "sin version en YouTube" (era el bug
     /// de la rafaga concurrente: todo nil silencioso). Vacio no reintenta.
-    private func searchWithRetry(_ query: String, filter: SearchFilter) async -> (results: SearchResults?, error: String?) {
+    private func searchWithRetry(_ query: String, filter: SearchFilter) async -> (results: SearchResults?, error: String?, failure: MusicError?) {
         do {
-            return (try await music.search(query, filter: filter), nil)
+            return (try await music.search(query, filter: filter), nil, nil)
         } catch is CancellationError {
-            return (nil, nil)
+            return (nil, nil, nil)
         } catch let firstError {
             // 429: YouTube pide aire; el resto de fallos transitorios, un respiro corto.
             let waitMs: Int64 = (firstError as? MusicError) == .rateLimited ? 1500 : 800
             try? await Task.sleep(for: .milliseconds(waitMs))
             do {
-                return (try await music.search(query, filter: filter), nil)
+                return (try await music.search(query, filter: filter), nil, nil)
             } catch is CancellationError {
-                return (nil, nil)
+                return (nil, nil, nil)
             } catch {
-                return (nil, Self.describeSearchError(error))
+                return (nil, Self.describeSearchError(error), error as? MusicError)
             }
         }
     }
@@ -112,12 +136,13 @@ public final class SpotifyPlayback {
     /// YouTube respondia 429 y cada fallo se leia como "sin version" (bug
     /// reportado en dispositivo en la IPA que trajo la descarga completa).
     public func resolveQueueConcurrent(_ tracks: [SpotifyTrack], concurrency: Int = 2) async -> [Song] {
+        rateLimitAbort = false
         var songsByIndex: [Int: Song] = [:]
         var nextIndex = 0
         await withTaskGroup(of: (Int, Song?).self) { group in
             var inFlight = 0
             var launched = 0
-            while inFlight < concurrency, nextIndex < tracks.count {
+            while inFlight < concurrency, nextIndex < tracks.count, !self.rateLimitAbort {
                 if launched > 0 { try? await Task.sleep(for: .milliseconds(120)) }
                 let index = nextIndex
                 nextIndex += 1
@@ -132,7 +157,7 @@ public final class SpotifyPlayback {
             while let result = await group.next() {
                 inFlight -= 1
                 if let song = result.1 { songsByIndex[result.0] = song }
-                if inFlight < concurrency, nextIndex < tracks.count {
+                if inFlight < concurrency, nextIndex < tracks.count, !self.rateLimitAbort {
                     try? await Task.sleep(for: .milliseconds(120))
                     let index = nextIndex
                     nextIndex += 1
@@ -156,10 +181,11 @@ public final class SpotifyPlayback {
     /// Como la anterior pero se detiene si la orden deja de ser vigente
     /// (ritmo de bateria: no seguir buscando para una cola ya abandonada).
     private func resolveQueue(_ tracks: [SpotifyTrack], shouldContinue: @MainActor () -> Bool) async -> [Song] {
+        rateLimitAbort = false
         var out: [Song] = []
         out.reserveCapacity(tracks.count)
         for track in tracks {
-            guard shouldContinue() else { break }
+            guard shouldContinue(), !rateLimitAbort else { break }
             if let song = await resolve(track) { out.append(song) }
         }
         return out
@@ -184,7 +210,7 @@ public final class SpotifyPlayback {
     /// El id de Spotify de una cancion ya resuelta (para enviarla a un dispositivo).
     public func spotifyTrackID(for song: Song?) -> String? {
         guard let song else { return nil }
-        return cache.filter { $0.value.id == song.id }.keys.sorted().first
+        return reverseCache[song.id]
     }
 
     /// Reproduce pistas del catalogo aqui, desde `startIndex`: suena la primera
@@ -268,9 +294,11 @@ public final class SpotifyPlayback {
     // MARK: Cola en segundo plano
 
     private func firstResolved(_ window: [SpotifyTrack], generation: Int) async -> (Int, Song)? {
+        rateLimitAbort = false
         for (index, track) in window.enumerated() {
             if playGeneration != generation { return nil }
             if let song = await resolve(track) { return (index, song) }
+            if rateLimitAbort { return nil }
         }
         return nil
     }
@@ -329,7 +357,7 @@ public final class SpotifyPlayback {
     static func bestMatch(_ candidates: [Song], for track: SpotifyTrack) -> Song? {
         let wantedTitle = normalize(track.title)
         let wantedArtist = normalize(track.artistLine)
-        var best: (song: Song, score: Double, exactTitle: Bool)?
+        var best: (song: Song, score: Double, exactTitle: Bool, hasSignal: Bool)?
         for song in candidates {
             var score = 0.0
             var exactTitle = false
@@ -343,11 +371,15 @@ public final class SpotifyPlayback {
                 score += 25
             }
             let artist = normalize(song.artistLine)
+            var artistSignal = false
             if containsSafe(wantedArtist, in: artist) || containsSafe(artist, in: wantedArtist) {
                 score += 30
+                artistSignal = true
             } else if wantedArtist.split(separator: " ").contains(where: { $0.count > 2 && artist.contains(String($0)) }) {
                 score += 12
+                artistSignal = true
             }
+            let durationSignal = song.duration != nil && track.duration > 0
             if let duration = song.duration, track.duration > 0 {
                 let diff = abs(duration - track.duration)
                 if diff <= 2 { score += 15 }
@@ -357,10 +389,12 @@ public final class SpotifyPlayback {
                 else { score -= 12 }
             }
             if song.isVideo { score -= 5 }
-            if best == nil || score > best!.score { best = (song, score, exactTitle) }
+            if best == nil || score > best!.score { best = (song, score, exactTitle, artistSignal || durationSignal) }
         }
         guard let best else { return nil }
-        if best.score >= 50 || (best.exactTitle && best.score >= 45) { return best.song }
+        // Titulo exacto solo (45) exige alguna señal (artista o duracion conocida):
+        // sin ella, un mismo-titulo de otro artista ganaba y se guardaba mal.
+        if best.score >= 50 || (best.exactTitle && best.score >= 45 && best.hasSignal) { return best.song }
         return nil
     }
 

@@ -169,6 +169,7 @@ struct QueuePanel: View {
                                  startPoint: .top, endPoint: .bottom))
         }
         .task(id: dj.sdkDeviceId) { await loadDJQueue(dj) }
+        .task(id: dj.trackId) { await loadDJQueue(dj) }
     }
 
     private func loadDJQueue(_ dj: SpotifyWebDJController) async {

@@ -26,10 +26,15 @@ public final class SpotifyAPIClient {
         guard let url = URL(string: "https://api.spotify.com/v1" + path) else {
             throw SpotifyError.http(-1, "URL invalida")
         }
-        var forceRefreshed = false
+        var didForceRefresh = false
+        var forceNext = false
         var retriedTransient = false
         while true {
-            let token = try await auth.accessToken(forceRefresh: forceRefreshed)
+            // El forzado es de un solo uso: si no, cada reintento posterior
+            // (p. ej. el del 429) volvia a rotar el token sin necesidad.
+            let force = forceNext
+            forceNext = false
+            let token = try await auth.accessToken(forceRefresh: force)
             var req = URLRequest(url: url)
             req.httpMethod = method
             req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -39,8 +44,9 @@ public final class SpotifyAPIClient {
             }
             let (data, resp) = try await URLSession.shared.data(for: req)
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-            if code == 401, !forceRefreshed {
-                forceRefreshed = true
+            if code == 401, !didForceRefresh {
+                didForceRefresh = true
+                forceNext = true
                 continue
             }
             if (code == 429 || code >= 500), method == "GET", !retriedTransient {
@@ -145,7 +151,7 @@ public final class SpotifyAPIClient {
         let show = item["show"] as? [String: Any]
         if artists.isEmpty, let showName = show?["name"] as? String { artists = [showName] }
         let images = ((album?["images"] ?? show?["images"]) as? [[String: Any]]) ?? []
-        let artworkURL = (images.first?["url"] as? String).flatMap(URL.init(string:))
+        let artworkURL = Self.firstArtworkURL(images)
         let device = obj["device"] as? [String: Any]
         return SpotifyPlaybackState(
             trackId: id,
@@ -219,6 +225,7 @@ public final class SpotifyAPIClient {
 
     public func myPlaylists(maxPages: Int = 20) async throws -> [SpotifyPlaylist] {
         var out: [SpotifyPlaylist] = []
+        var seenIDs = Set<String>()
         var offset = 0
         var pages = 0
         let pageLimit = maxPages <= 0 ? 1000 : maxPages
@@ -228,11 +235,13 @@ public final class SpotifyAPIClient {
             let items = (obj["items"] as? [[String: Any]]) ?? []
             for p in items {
                 guard let id = p["id"] as? String, let name = p["name"] as? String else { continue }
+                // Paginacion por offset sobre lista cambiante puede repetir: sin duplicar en la rejilla.
+                guard seenIDs.insert(id).inserted else { continue }
                 let images = (p["images"] as? [[String: Any]]) ?? []
                 let owner = ((p["owner"] as? [String: Any])?["display_name"] as? String) ?? ""
                 out.append(SpotifyPlaylist(id: id, name: name, detail: owner.isEmpty ? nil : owner,
                                            trackCount: ((p["items"] as? [String: Any])?["total"] as? Int) ?? ((p["tracks"] as? [String: Any])?["total"] as? Int),
-                                           artworkURL: (images.first?["url"] as? String).flatMap(URL.init(string:))))
+                                           artworkURL: Self.firstArtworkURL(images)))
             }
             if items.isEmpty || obj["next"] as? String == nil || obj["next"] is NSNull { break }
             offset += items.count
@@ -251,7 +260,7 @@ public final class SpotifyAPIClient {
             let obj = try await request("/me/tracks?limit=50&offset=\(offset)")
             let items = (obj["items"] as? [[String: Any]]) ?? []
             for it in items {
-                if let t = Self.parseTrack(it["track"] as? [String: Any]) { tracks.append(t) }
+                if let t = Self.parseTrack(it["track"] as? [String: Any]) ?? Self.parseTrack(it["item"] as? [String: Any]) { tracks.append(t) }
             }
             if items.isEmpty || obj["next"] as? String == nil || obj["next"] is NSNull { break }
             offset += items.count
@@ -277,7 +286,15 @@ public final class SpotifyAPIClient {
             // Feb-2026: /playlists/{id}/tracks fue ELIMINADO (devuelve 403 pelado);
             // el sucesor es /items y el campo paso de track a item. Se aceptan
             // ambos nombres por si la API vieja responde en cuentas antiguas.
-            let obj = try await request("/playlists/\(encode(id))/items?limit=100&offset=\(offset)")
+            let obj: [String: Any]
+            do {
+                obj = try await request("/playlists/\(encode(id))/items?limit=100&offset=\(offset)")
+            } catch {
+                // Las paginas ya traidas se conservan (el pie "X de Y" lo enseña):
+                // un fallo en la ultima pagina no tira una playlist larga a cero.
+                if tracks.isEmpty { throw error }
+                break
+            }
             let items = (obj["items"] as? [[String: Any]]) ?? []
             for it in items {
                 let raw = (it["item"] as? [String: Any]) ?? (it["track"] as? [String: Any])
@@ -309,7 +326,15 @@ public final class SpotifyAPIClient {
         let durMs = (t["duration_ms"] as? Double) ?? Double((t["duration_ms"] as? Int) ?? 0)
         return SpotifyTrack(id: id, title: name, artistLine: artists.joined(separator: ", "),
                             albumTitle: album?["name"] as? String, durationMs: durMs,
-                            artworkURL: (images.first?["url"] as? String).flatMap(URL.init(string:)))
+                            artworkURL: Self.firstArtworkURL(images))
+    }
+
+    /// La primera imagen con URL valida (si la primera entrada viene rota, no se pierde la portada).
+    private static func firstArtworkURL(_ images: [[String: Any]]) -> URL? {
+        for image in images {
+            if let raw = image["url"] as? String, let url = URL(string: raw) { return url }
+        }
+        return nil
     }
 
     private func queryDevice(_ deviceId: String?, prefix: String = "?") -> String {

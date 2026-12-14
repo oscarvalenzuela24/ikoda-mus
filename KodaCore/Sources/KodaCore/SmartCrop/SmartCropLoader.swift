@@ -96,7 +96,10 @@ public enum SmartCropLoader {
                 try? await Task.sleep(for: .milliseconds(200))
                 waited += 1
             }
-            let tall = exists(tallB) ? tallB : (exists(tallA) ? tallA : nil)
+            let anyTall = exists(tallB) ? tallB : (exists(tallA) ? tallA : nil)
+            // En primer plano el provisional NO vale como final (lo finaliza la
+            // regeneracion de abajo); en segundo plano se sirve tal cual.
+            let tall = (ArtworkComposer.isBackgrounded || !exists(marker)) ? anyTall : nil
             if exists(squareURL), tall != nil {
                 return (squareURL, tall)
             }
@@ -124,7 +127,8 @@ public enum SmartCropLoader {
                                                       includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey]) else { return }
         var entries: [(url: URL, size: Int64, modified: Date)] = []
         var total: Int64 = 0
-        for file in files where file.lastPathComponent.hasPrefix("art-") {
+        // Los marcadores .nv nunca se podan: borrarlos promoveria un provisional a final.
+        for file in files where file.lastPathComponent.hasPrefix("art-") && !file.lastPathComponent.hasSuffix(".nv") {
             let values = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
             let size = Int64(values?.fileSize ?? 0)
             total += size

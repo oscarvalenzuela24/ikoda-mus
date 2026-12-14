@@ -327,7 +327,7 @@ struct LyricsSettingsView: View {
                     Task { await app.lyrics.clearCache() }
                 }
             } footer: {
-                Text("Lyrics found earlier are kept until mus closes. This forgets them, so the next song you open asks the sources again.")
+                Text("Lyrics found earlier are kept on this device until you clear them here. This forgets them, so the next song you open asks the sources again.")
             }
         }
         #if os(iOS)
@@ -486,7 +486,7 @@ struct StorageSettingsView: View {
                 }
                 .disabled((artworkBytes ?? 0) == 0)
             } footer: {
-                Text("Covers are kept so pages open quickly and work with a weak connection. Cleared, they download again as you browse. mus never keeps more than 300 MB.")
+                Text("Covers are kept so pages open quickly and work with a weak connection. Cleared, they download again as you browse; covers of downloaded songs stay with the download until you remove it. mus never keeps more than 300 MB of cached covers.")
             }
         }
         .navigationTitle("Storage")

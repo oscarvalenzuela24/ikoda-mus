@@ -620,7 +620,7 @@ private struct MacLyricsPane: View {
             MacSettingsToggle(title: "Backing vocals", detail: "Shown smaller, under their line.", isOn: $settings.showsBackingVocals)
             MacSettingsToggle(title: "Duet sides", detail: "The second singer's lines sit on the right.", isOn: $settings.duetSides)
         }
-        MacSettingsGroup(footer: "Lyrics found earlier are kept until Koda quits. This forgets them, so the next song asks the sources again.") {
+        MacSettingsGroup(footer: "Lyrics found earlier are kept on this device until you clear them here. This forgets them, so the next song asks the sources again.") {
             MacSettingsRow(title: "Look up lyrics again") {
                 Button("Forget Found Lyrics") { Task { await app.lyrics.clearCache() } }
             }

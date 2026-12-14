@@ -361,4 +361,10 @@ public final class YouTubeMusic: Sendable {
     public func streamFailed(_ videoId: String) async {
         await streams.invalidate(videoId, refusedIdentity: true)
     }
+
+    /// Forget a cached stream WITHOUT rotating the visitor token (e.g. a stream
+    /// with no length the downloader cannot lay out): next resolve re-asks.
+    public func forgetStream(_ videoId: String) async {
+        await streams.invalidate(videoId, refusedIdentity: false)
+    }
 }

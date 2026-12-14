@@ -26,6 +26,9 @@ struct RootView: View {
         if let ext = model.spotifyExternal, ext.isActive {
             return ext.palette.palette.accent.readable(in: colorScheme)
         }
+        if let dj = model.spotifyDJ, dj.isActive {
+            return dj.palette.palette.accent.readable(in: colorScheme)
+        }
         if player.current?.artwork != nil {
             return model.nowPlayingPalette.palette.accent.readable(in: colorScheme)
         }

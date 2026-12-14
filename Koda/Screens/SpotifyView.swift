@@ -199,6 +199,7 @@ struct SpotifyView: View {
 
     private func load(force: Bool = false) async {
         guard auth.isConnected else { return }
+        message = nil
         isLoading = true
         defer { isLoading = false }
         do {
@@ -489,6 +490,7 @@ struct SpotifyPlaylistDetailView: View {
         isWorking = true
         defer { isWorking = false }
         message = "Descargando el grupo…"
+        let profileAtStart = app.roster.activeID
         app.downloads.beginBatch()
         defer { app.downloads.endBatch() }
         var allSongs: [Song] = []
@@ -499,7 +501,7 @@ struct SpotifyPlaylistDetailView: View {
             let slice = Array(tracks[index..<min(index + step, tracks.count)])
             let songs = await app.spotifyPlayback.resolveQueueConcurrent(slice)
             if !songs.isEmpty {
-                queuedFresh += songs.filter { app.downloads.state(of: $0) == .none }.count
+                queuedFresh += Set(songs.filter { app.downloads.state(of: $0) == .none }.map(\.id)).count
                 app.downloads.download(songs)
                 app.downloads.updateStored(songs)
                 allSongs.append(contentsOf: songs)
@@ -516,7 +518,14 @@ struct SpotifyPlaylistDetailView: View {
         // crear o refrescar su copia local espejo de esta playlist de Spotify.
         // No depende de que los bytes terminen: la fila muestra el estado de
         // descarga en vivo y suena en cuanto cada cancion este lista.
-        app.library.upsertUserPlaylist(sourceId: "spotify-playlist:\(playlist.id)", named: playlist.name, songs: allSongs)
+        let unresolvedEarly = tracks.count - allSongs.count
+        let mirrorExists = app.library.userPlaylists.contains { $0.sourceId == "spotify-playlist:\(playlist.id)" }
+        // En parcial por fallo transitorio no se encoge una copia ya buena a
+        // medias (la primera descarga si crea la copia con lo resuelto). Y si
+        // se cambio de perfil a mitad de camino, la copia no aterriza en otro perfil.
+        if (!mirrorExists || unresolvedEarly == 0), app.roster.activeID == profileAtStart {
+            app.library.upsertUserPlaylist(sourceId: "spotify-playlist:\(playlist.id)", named: playlist.name, songs: allSongs)
+        }
         // Letras (y foto persistida) para lo que ya estaba descargado (lo nuevo
         // lo calienta el hook de Downloads al terminar cada cancion). En segundo plano.
         let already = allSongs.filter { app.downloads.state(of: $0) == .downloaded }
@@ -532,7 +541,7 @@ struct SpotifyPlaylistDetailView: View {
                 }
             }
         }
-        let unresolved = tracks.count - allSongs.count
+        let unresolved = unresolvedEarly
         var finalMessage = queuedFresh > 0 ? "\(queuedFresh) canciones en cola de descarga." : "Esas canciones ya estaban descargadas."
         finalMessage += " Tambien en tu galeria de playlists."
         if unresolved > 0 {
@@ -858,6 +867,9 @@ struct SpotifyDevicesSheet: View {
                         if let ext {
                             ext.stop(pauseDevice: true)
                             player.resume()
+                        } else if let dj = app.spotifyDJ, dj.isActive {
+                            dj.stop()
+                            player.resume()
                         }
                         dismiss()
                     } label: {
@@ -973,7 +985,10 @@ struct SpotifyDevicesSheet: View {
 
     private func load() async {
         do {
-            devices = try await app.spotifyAPI.devices()
+            // El dispositivo SDK del DJ no es fila: ya tiene la suya arriba
+            // ("Este iPhone (DJ...)"); tocarlo aqui transferia y el pause async
+            // de stop() podia pausar la sesion recien adoptada.
+            devices = try await app.spotifyAPI.devices().filter { $0.name != "mus DJ" && $0.name != "Koda DJ" }
         } catch {
             message = error.localizedDescription
         }

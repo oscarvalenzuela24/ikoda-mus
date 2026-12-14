@@ -118,6 +118,9 @@ public final class SpotifyAuth {
     /// Generacion de la sesion: desconectar (o conectar de nuevo) invalida lo
     /// que este en vuelo, para que nada resucite la cuenta tras desconectar.
     @ObservationIgnored private var authGeneration = 0
+    /// Aviso de desconexion (manual o auto por invalid_grant/client): la app
+    /// para DJ/externa e invalida el catalogo por el mismo camino siempre.
+    @ObservationIgnored public var onDisconnected: (() -> Void)?
 
     private enum Keys {
         static let clientId = "koda.spotify.clientId"
@@ -228,11 +231,22 @@ public final class SpotifyAuth {
         Self.deleteTokens(service: Self.service, fallback: fallbackFile)
         isConnected = false
         accountName = ""
+        onDisconnected?()
     }
 
     /// Token de acceso vigente. Con `forceRefresh` se pide uno nuevo aunque
     /// el local parezca fresco (lo usa la API tras un 401).
     public func accessToken(forceRefresh: Bool = false) async throws -> String {
+        // Lanzamiento antes del primer desbloqueo: el Keychain/archivo pueden
+        // no ser legibles en init y la sesion quedaba muerta para todo el
+        // proceso. Reintentar la carga aqui (barato si de verdad no hay sesion).
+        if tokens == nil, let restored = Self.loadTokens(service: Self.service, fallback: fallbackFile) {
+            tokens = restored
+            isConnected = true
+            if let bound = restored.clientId?.trimmingCharacters(in: .whitespacesAndNewlines), !bound.isEmpty {
+                clientId = bound
+            }
+        }
         guard let current = tokens else { throw SpotifyError.notConnected }
         if !forceRefresh, Date() < current.expiresAt.addingTimeInterval(-60) {
             return current.access
@@ -257,22 +271,29 @@ public final class SpotifyAuth {
                 ])
                 var updated = self.tokens ?? current
                 let samePair = self.tokens != nil && updated.refresh == refreshTokenValue
-                // Si cambio la sesion pero el par sigue siendo el refrescado, el par
-                // rotado igual se guarda: si no, el refresh ya consumido mata la sesion.
-                guard self.authGeneration == generation || samePair else { throw SpotifyError.notConnected }
+                // El rescate samePair solo aplica si el registro sigue siendo
+                // exactamente el snapshot previo al refresco: si otra sesion lo
+                // sustituyo, lo rotado viejo no pisa la nueva (antes se mutaba y
+                // guardaba la sesion ajena antes del segundo guard de generacion).
+                let snapshotUnchanged = self.tokens?.access == current.access
+                    && self.tokens?.refresh == current.refresh
+                    && self.tokens?.clientId == current.clientId
+                    && self.tokens?.expiresAt == current.expiresAt
+                guard self.authGeneration == generation || (samePair && snapshotUnchanged) else { throw SpotifyError.notConnected }
                 updated.access = resp.access_token
                 updated.expiresAt = Date().addingTimeInterval(resp.expires_in ?? 3600)
                 if let rotated = resp.refresh_token, !rotated.isEmpty { updated.refresh = rotated }
-                if updated.clientId?.isEmpty ?? true { updated.clientId = clientId }
+                if updated.clientId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true { updated.clientId = clientId }
                 self.tokens = updated
                 self.saveTokens(updated)
                 guard self.authGeneration == generation else { throw SpotifyError.notConnected }
                 return updated.access
             } catch let error as SpotifyError {
                 // Solo la generacion vigente desconecta, y solo con el ID ligado
-                // al registro: un ID tecleado mal se corrige sin perder la sesion.
+                // al registro: un ID tecleado mal se corrige sin perder la sesion
+                // (tanto invalid_client como invalid_grant pueden ser del ID).
                 if case .http(_, let detail) = error,
-                   (detail.contains("invalid_grant") || (usedBoundId && detail.contains("invalid_client"))),
+                   usedBoundId && (detail.contains("invalid_grant") || detail.contains("invalid_client")),
                    self.authGeneration == generation {
                     self.disconnect()
                 }

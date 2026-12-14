@@ -83,6 +83,10 @@ final class TransitionDSP: @unchecked Sendable {
     /// One curve for every channel: a change reaches the playing song at its next block.
     private static let equalizerGains = OSAllocatedUnfairLock(initialState: (gains: [Float](), version: 0))
 
+    /// Items con un attach en vuelo: sin claim, dos attaches al mismo item (toggle
+    /// rapido de EQ) pasaban el chequeo de asociada y pisaban el audioMix dos veces.
+    private static let attachingItems = OSAllocatedUnfairLock(initialState: Set<ObjectIdentifier>())
+
     static func setEqualizer(_ gains: [Float]) {
         equalizerGains.withLock {
             $0.gains = gains
@@ -102,6 +106,10 @@ final class TransitionDSP: @unchecked Sendable {
     @MainActor
     static func attach(to item: AVPlayerItem, label: String) async -> TransitionDSP? {
         if let existing = of(item) { return existing }
+        let itemID = ObjectIdentifier(item)
+        let claimed = attachingItems.withLock { $0.insert(itemID).inserted }
+        guard claimed else { return of(item) }
+        defer { attachingItems.withLock { _ = $0.remove(itemID) } }
         let asset = item.asset
         guard let track = try? await asset.loadTracks(withMediaType: .audio).first else {
             AutoMixLog.note("tap for \(label): no audio track")

@@ -17,7 +17,6 @@ enum SmartCropFallback {
     private struct Made {
         var square: URL?
         var tall: URL?
-        var tallJPEG: URL?
         var hash: String
         var image: UIImage
     }
@@ -47,6 +46,14 @@ enum SmartCropFallback {
         }
     }
 
+    /// Sirve el clip tocando su fecha de uso: la poda de 400 MB es por ultimo
+    /// uso, no por generacion (sin esto podia borrar el que suena ahora).
+    private static func existingClipFileTouched(for shape: MotionArtwork.Shape, hash: String, allowProvisional: Bool) -> URL? {
+        guard let file = existingClipFile(for: shape, hash: hash, allowProvisional: allowProvisional) else { return nil }
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
+        return file
+    }
+
     private static func clips(for song: Song, allowBackground: Bool = false) async -> Made? {
         guard !song.isVideo, let artwork = song.artwork else { return nil }
         let url = artwork.url(pixels: 720)
@@ -54,16 +61,7 @@ enum SmartCropFallback {
         guard let image = await ImagePipeline.shared.image(url, pixels: 720) else { return nil }
         let made = await SmartCropLoader.makeClips(image: image, hash: hash, directory: directory, allowBackground: allowBackground)
         guard made.square != nil || made.tall != nil else { return nil }
-        let fm = FileManager.default
-        let tallJPEG: URL?
-        if fm.fileExists(atPath: directory.appendingPathComponent("art-\(hash)_tall15b.jpg").path) {
-            tallJPEG = directory.appendingPathComponent("art-\(hash)_tall15b.jpg")
-        } else if fm.fileExists(atPath: directory.appendingPathComponent("art-\(hash)_tall15a.jpg").path) {
-            tallJPEG = directory.appendingPathComponent("art-\(hash)_tall15a.jpg")
-        } else {
-            tallJPEG = nil
-        }
-        return Made(square: made.square, tall: made.tall, tallJPEG: tallJPEG, hash: hash, image: image)
+        return Made(square: made.square, tall: made.tall, hash: hash, image: image)
     }
 
     /// El fichero del clip para la forma pedida (exacta, sin cruzar formas):
@@ -73,16 +71,14 @@ enum SmartCropFallback {
     static func clipFile(for song: Song, shape: MotionArtwork.Shape, allowBackground: Bool = false) async -> URL? {
         guard !song.isVideo, let artwork = song.artwork else { return nil }
         let hash = SmartCropLoader.hash(for: artwork.url(pixels: 720))
-        if let existing = existingClipFile(for: shape, hash: hash, allowProvisional: SmartCropLoader.isBackgrounded) { return existing }
+        if let existing = existingClipFileTouched(for: shape, hash: hash, allowProvisional: SmartCropLoader.isBackgrounded) { return existing }
         guard let made = await clips(for: song, allowBackground: allowBackground) else {
             // Generar fallo (sin fuente/red): lo que haya en disco, provisional
             // incluido, antes que un nil que cambie la preview a blur.
-            return existingClipFile(for: shape, hash: hash, allowProvisional: true)
+            return existingClipFileTouched(for: shape, hash: hash, allowProvisional: true)
         }
-        switch shape {
-        case .tall: return made.tall
-        default: return made.square
-        }
+        let chosen = shape == .tall ? made.tall : made.square
+        return chosen ?? existingClipFileTouched(for: shape, hash: hash, allowProvisional: true)
     }
 
     /// Los `MPMediaItemAnimatedArtwork` del Lock Screen, PEREZOSOS como los de

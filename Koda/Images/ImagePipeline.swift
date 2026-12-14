@@ -20,6 +20,7 @@ actor ImagePipeline {
     // NSCache is thread-safe; it is read without hopping onto the actor for a view's first frame.
     private nonisolated(unsafe) let memory = NSCache<NSString, PlatformImage>()
     private var inFlight: [String: Task<PlatformImage?, Never>] = [:]
+    private var persistInFlight: [String: Task<Bool, Never>] = [:]
 
     init() {
         let config = URLSessionConfiguration.default
@@ -29,9 +30,25 @@ actor ImagePipeline {
         memory.totalCostLimit = 80 << 20
     }
 
-    /// Bytes of artwork kept on disk.
+    /// Bytes of artwork kept on disk: URLCache + portadas persistidas de descargas.
     func diskUsage() -> Int {
-        session.configuration.urlCache?.currentDiskUsage ?? 0
+        var total = session.configuration.urlCache?.currentDiskUsage ?? 0
+        if let files = try? FileManager.default.contentsOfDirectory(at: Self.persistedDirectory, includingPropertiesForKeys: [.fileSizeKey]) {
+            for file in files {
+                total += (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+            }
+        }
+        return total
+    }
+
+    /// Borra las portadas persistidas huerfanas (de descargas ya borradas):
+    /// conserva solo los hashes que se le pasan (los de las canciones guardadas).
+    func sweepPersisted(keeping hashes: Set<String>) {
+        guard let files = try? FileManager.default.contentsOfDirectory(at: Self.persistedDirectory) else { return }
+        for file in files where file.lastPathComponent.hasPrefix("art-") && file.pathExtension == "jpg" {
+            let hash = String(file.lastPathComponent.dropFirst(4).dropLast(4))
+            if !hashes.contains(hash) { try? FileManager.default.removeItem(at: file) }
+        }
     }
 
     /// Forget every downloaded cover; they download again as they are shown.
@@ -114,15 +131,26 @@ actor ImagePipeline {
         let canonical = artwork.url(pixels: 720)
         let file = Self.persistedFile(forCanonical: canonical)
         if FileManager.default.fileExists(atPath: file.path) { return true }
-        guard let (data, response) = try? await session.data(from: canonical),
-              (response as? HTTPURLResponse)?.statusCode == 200, !data.isEmpty else { return false }
-        try? FileManager.default.createDirectory(at: Self.persistedDirectory, withIntermediateDirectories: true)
-        do {
-            try data.write(to: file, options: .atomic)
-            return true
-        } catch {
-            return false
+        // Dedupe en vuelo: dos canciones del mismo album que terminan a la vez
+        // no descargan ni escriben la misma portada dos veces (el await de red
+        // suspende el actor y sin esto la segunda pasaba el chequeo de fichero).
+        let key = canonical.absoluteString
+        if let running = persistInFlight[key] { return await running.value }
+        let task = Task<Bool, Never> {
+            guard let (data, response) = try? await session.data(from: canonical),
+                  (response as? HTTPURLResponse)?.statusCode == 200, !data.isEmpty else { return false }
+            try? FileManager.default.createDirectory(at: Self.persistedDirectory, withIntermediateDirectories: true)
+            do {
+                try data.write(to: file, options: .atomic)
+                return true
+            } catch {
+                return false
+            }
         }
+        persistInFlight[key] = task
+        let result = await task.value
+        persistInFlight[key] = nil
+        return result
     }
 
     /// The request handler runs on a MediaPlayer queue, so it must not be main-actor isolated.

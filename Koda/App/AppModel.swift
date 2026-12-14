@@ -142,6 +142,7 @@ final class AppModel {
         self.spotifyAPI = spotifyAPI
         self.spotifyPlayback = SpotifyPlayback(api: spotifyAPI, music: music)
         self.spotifyCatalogue = SpotifyCatalogue(api: spotifyAPI)
+        settings.onArtworkSettingsChanged = { [weak pl = player] in pl?.refreshAnimatedArtwork() }
         if spotifyAuth.isConnected {
             Task { await spotifyAuth.refreshProfile() }
         }
@@ -152,6 +153,13 @@ final class AppModel {
         self.spotifyExternal = externalController
         externalController?.webDJ = spotifyDJController
         spotifyDJController?.externalSession = externalController
+        // Desconexion SIEMPRE por el mismo camino (manual o auto invalid_grant/client):
+        // DJ y sesion externa paran y el catalogo se invalida.
+        spotifyAuth.onDisconnected = { [weak spotifyDJController, weak externalController, weak spotifyCatalogue] in
+            spotifyDJController?.stop()
+            externalController?.stop()
+            spotifyCatalogue?.invalidate()
+        }
         // Before profiles the name lived in the defaults and the library at the top of the folder;
         // the roster moves both into the first profile.
         roster = ProfileRoster(root: directory, legacyName: UserDefaults.standard.string(forKey: "koda.profile.name"))
@@ -181,6 +189,14 @@ final class AppModel {
             }
             _ = await lyricsClient.lyrics(for: song, sources: settings.lyricsSources)
         })
+        // Barrido de portadas persistidas huerfanas al arrancar (de descargas ya
+        // borradas o cuyo hook aterrizo tras el borrado): solo las de las guardadas.
+        let keepArtworkHashes = Set(downloads.songs.compactMap { $0.artwork.map { SmartCropLoader.hash(for: $0.url(pixels: 720)) } })
+        if !keepArtworkHashes.isEmpty || (try? FileManager.default.contentsOfDirectory(at: ImagePipeline.persistedDirectory)) != nil {
+            Task.detached(priority: .utility) {
+                await ImagePipeline.shared.sweepPersisted(keeping: keepArtworkHashes)
+            }
+        }
         player.onSongStarted = { [library, videos, weak spotifyDJController, weak externalController] song in
             // Koda suena: fuera cede la escena al momento (el DJ web para, y
             // la sesion externa se pausa en su dispositivo para no duplicar).
@@ -247,12 +263,19 @@ final class AppModel {
         // Descargas completas sin letra guardada (hook perdido al cerrar): recalientar en segundo plano.
         // Acotado a 20 al arrancar: con bibliotecas enormes, recalientar todo de golpe
         // compite en red con el primer toque (resolver/stream) y lo puede sonar a fallo.
-        let downloadedSongs = Array(downloads.songs.filter { downloads.state(of: $0) == .downloaded }.prefix(20))
+        let downloadedSongs = downloads.songs.filter { downloads.state(of: $0) == .downloaded }
         let lyricSources = settings.lyricsSources
         if !downloadedSongs.isEmpty {
             Task.detached(priority: .utility) {
-                for song in downloadedSongs where await lyricsClient.isCached(song: song, sources: lyricSources) == false {
-                    _ = await lyricsClient.lyrics(for: song, sources: lyricSources)
+                // Hasta 20 fetches por arranque recorriendo TODAS: las ya
+                // guardadas no gastan cupo (con prefix(20) previo, la 21+ no se
+                // recalentaba nunca). Igual criterio que la foto de abajo.
+                var fetched = 0
+                for song in downloadedSongs where fetched < 20 {
+                    if await lyricsClient.isCached(song: song, sources: lyricSources) == false {
+                        _ = await lyricsClient.lyrics(for: song, sources: lyricSources)
+                        fetched += 1
+                    }
                 }
             }
         }
@@ -559,6 +582,7 @@ final class AppModel {
         player.persistQueueNow()
         library.flush()
         downloads.store.flush()
+        Task { await lyrics.flushCache() }
         if Platform.isMac { UserDefaults.standard.set(player.volume, forKey: "volume") }
     }
 }

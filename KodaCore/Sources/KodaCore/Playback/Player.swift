@@ -268,6 +268,10 @@ public final class Player {
     private var nextGeneration = 0
     /// Occurrences already retried after a mid-play failure, so a broken song is skipped rather than looped.
     private var retried: Set<UUID> = []
+    /// Reintento de carga por botCheck (§82.14), separado: si compartiera set con
+    /// recover, una cancion recuperada de botCheck y luego atascada a mitad se
+    /// saltaria en vez de recargarse una vez.
+    private var botCheckRetried: Set<UUID> = []
     private var extendingWithRadio = false
     private var startedReported: UUID?
     private var observations: [NSKeyValueObservation] = []
@@ -375,6 +379,7 @@ public final class Player {
         queue.replace(with: songs, startAt: index, shuffled: shuffled)
         queueReserved = false
         retried = []
+        botCheckRetried = []
         wantsToPlay = true
         loadCurrent(at: 0, fadeIn: fadeOutForSkip())
     }
@@ -402,6 +407,10 @@ public final class Player {
     }
 
     public func resume() {
+        // Puerta unica: ni el boton ni el sistema pueden despertar lo local
+        // mientras una sesion externa/DJ manda (doble audio en la ventana de
+        // arranque del DJ, cuando el handler aun no devuelve true por isActive).
+        if offerExternal(.play) { return }
         guard queue.current != nil else { return }
         AutoMixLog.note("play at \(position().s1) s")
         wantsToPlay = true
@@ -466,6 +475,7 @@ public final class Player {
     }
 
     public func seek(to seconds: TimeInterval) {
+        if offerExternal(.seek(to: seconds)) { return }
         let target = max(0, duration > 0 ? min(seconds, duration - 0.5) : seconds)
         if mixing != nil {
             // A seek mid-transition ends it: the old song goes, the new one plays plainly.
@@ -627,7 +637,7 @@ public final class Player {
                 prepareNext()
                 armCrossfade()
             } catch is CancellationError {
-            } catch let error as MusicError where error == .botCheck && retried.insert(item.id).inserted {
+            } catch let error as MusicError where error == .botCheck && botCheckRetried.insert(item.id).inserted {
                 // YouTube rechazo el token dos veces seguidas (ver StreamResolver):
                 // un fallo temporal/token malo no debe enseñar el banner al primer
                 // intento. Pausa corta para que el muro temporal se levante, rotacion
@@ -639,9 +649,13 @@ public final class Player {
                 let songId = item.song.id
                 Task {
                     try? await Task.sleep(for: .seconds(3))
+                    // Guardas ANTES de rotar: si el usuario ya salto a otra, no se
+                    // gasta un mint ni se invalida la cache de la cancion nueva.
+                    guard gen == generation, queue.current?.id == item.id else { return }
                     await music.streamFailed(songId)
                     guard gen == generation, queue.current?.id == item.id else { return }
-                    loadCurrent(at: position, fadeIn: fadeIn)
+                    // En la posicion del ancla actual (un seek durante la carga manda).
+                    loadCurrent(at: timeAnchor.position, fadeIn: fadeIn)
                 }
             } catch {
                 guard token == generation, queue.current?.id == item.id else { return }
@@ -715,6 +729,9 @@ public final class Player {
                   queue.peekNext(automatic: true)?.id == wanted.id,
                   let playing = avPlayer.currentItem, occurrences[ObjectIdentifier(playing)] == currentId,
                   avPlayer.items().count == 1, standby == nil, usesStandby == onStandby, autoMix == withMix else { return }
+            // EQ encendido tras adjuntar y antes de insertar: descartar sin
+            // repreparar dejaba la siguiente cancion precargada seca de tap.
+            guard usesChannels == withChannel else { prepareNext(); return }
             occurrences[ObjectIdentifier(item)] = wanted.id
             preloaded.insert(ObjectIdentifier(item))
             trace("preloaded \(wanted.song.title)\(onStandby ? " on standby" : "")")
@@ -1646,6 +1663,13 @@ public final class Player {
     /// Republish Now Playing from the queue (after an external session releases it).
     public func requestUpdateNowPlaying() { updateNowPlaying() }
 
+    /// Re-registra la portada animada en la Lock Screen (cambio de ajustes a
+    /// mitad de cancion): sin esto el toggle solo aplicaba desde la siguiente.
+    public func refreshAnimatedArtwork() {
+        nowPlayingAnimatedFor = nil
+        updateNowPlaying()
+    }
+
     private func updateNowPlaying() {
         guard !externalSessionOwnsNowPlaying else { return }
         let infoCenter = MPNowPlayingInfoCenter.default()
@@ -1688,10 +1712,15 @@ public final class Player {
             let songId = song.id
             Task {
                 let animated = await loader(song)
-                guard !externalSessionOwnsNowPlaying, !animated.isEmpty, queue.current?.song.id == songId else { return }
+                guard !externalSessionOwnsNowPlaying, queue.current?.song.id == songId else { return }
                 var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
-                for (key, artwork) in animated where MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys.contains(key) {
-                    info[key] = artwork
+                if animated.isEmpty {
+                    // Ajuste apagado a mitad de cancion: fuera las animadas anteriores.
+                    for key in MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys { info.removeValue(forKey: key) }
+                } else {
+                    for (key, artwork) in animated where MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys.contains(key) {
+                        info[key] = artwork
+                    }
                 }
                 MPNowPlayingInfoCenter.default().nowPlayingInfo = info
             }

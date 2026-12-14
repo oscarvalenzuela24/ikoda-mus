@@ -134,7 +134,8 @@ final class SpotifyWebDJController {
         authRetries = 0
         tokenForceRefresh = false
         let wasPlayingLocal = player.wantsToPlay
-        externalSession?.stop(pauseDevice: true)
+        // La externa se para mas abajo, justo antes de reclamar el Lock Screen:
+        // si el arranque falla aqui (token/ready), Alexa no se queda pausada en silencio.
         _ = webViewOrCreate()
         do {
             _ = try await auth.accessToken()
@@ -144,6 +145,7 @@ final class SpotifyWebDJController {
             _ = await evaluate("window.__musShouldSound = true")
             await activate()
             guard startGeneration == generation else { return }
+            externalSession?.stop(pauseDevice: true)
             player.externalSessionOwnsNowPlaying = true
             player.externalCommandHandler = { [weak self] command in
                 self?.handle(command) ?? false
@@ -285,12 +287,13 @@ final class SpotifyWebDJController {
     /// Busqueda expresa (scrubber / botones ±): ancla optimista + REST al SDK.
     func seek(toSeconds seconds: TimeInterval) {
         guard isActive else { return }
-        lastPositionMs = max(0, seconds) * 1000
+        let clamped = durationSec > 0 ? min(max(0, seconds), durationSec) : max(0, seconds)
+        lastPositionMs = clamped * 1000
         fetchedAt = Date()
         publishNowPlaying()
         let api = self.api
         let deviceId = sdkDeviceId
-        let ms = Int(max(0, seconds) * 1000)
+        let ms = Int(clamped * 1000)
         Task { @MainActor in
             try? await api.seek(deviceId: deviceId, positionMs: ms)
             _ = await evaluate("window.__musDJ && window.__musDJ.fetchState()")
@@ -298,7 +301,10 @@ final class SpotifyWebDJController {
     }
 
     private func handle(_ command: ExternalPlaybackCommand) -> Bool {
-        guard isActive else { return false }
+        guard isActive || isStarting else { return false }
+        // Arrancando (handler instalado, PUT en vuelo): se tragan los comandos.
+        // Devolver false dejaba pasar el resume local y sonaban los dos.
+        guard isActive else { return true }
         switch command {
         case .play:
             resumeDJ()
@@ -315,10 +321,7 @@ final class SpotifyWebDJController {
             let deviceId = sdkDeviceId
             Task { try? await api.previous(deviceId: deviceId) }
         case .seek(let time):
-            let api = self.api
-            let deviceId = sdkDeviceId
-            let ms = Int(time * 1000)
-            Task { try? await api.seek(deviceId: deviceId, positionMs: ms) }
+            seek(toSeconds: time)
         case .shuffle, .repeatMode:
             break // Sin sentido en una sesion DJ: se traga el comando.
         }
@@ -378,6 +381,10 @@ final class SpotifyWebDJController {
             resumeAllActivations()
         case "not_ready":
             if let dead = data["device_id"] as? String, dead == sdkDeviceId {
+                // Dispositivo muerto: parar del todo. Quedarse isActive con
+                // deviceId nil mandaba el transporte al dispositivo activo que
+                // hubiera (y bloqueaba adoptar la externa de verdad).
+                if isActive { stop() }
                 sdkDeviceId = nil
             }
         case "state":
@@ -475,14 +482,18 @@ final class SpotifyWebDJController {
         guard isActive || isStarting else { return }
         if let paused = data["paused"] as? Bool { isPaused = paused }
         if !isPaused { playbackFailures = 0 }
-        fetchedAt = Date()
+        let snapshotTrack = data["track"] as? [String: Any]
+        // Snapshot sin pista (transicion/voz): no reanclar la interpolacion ni
+        // pisar titulo/artista con el fallback generico (la letra quedaba con la
+        // cancion anterior para siempre si esto se repetia).
+        if snapshotTrack != nil || data["paused"] != nil { fetchedAt = Date() }
         lastPositionMs = (data["position"] as? NSNumber)?.doubleValue ?? lastPositionMs
         var durationMs = (data["duration"] as? NSNumber)?.doubleValue ?? 0
-        if let track = data["track"] as? [String: Any] {
+        if let track = snapshotTrack {
             if let id = track["id"] as? String, !id.isEmpty { trackId = id }
-            stateTitle = track["name"] as? String ?? "DJ de Spotify"
+            if let name = track["name"] as? String, !name.isEmpty { stateTitle = name }
             let artists = ((track["artists"] as? [String]) ?? []).joined(separator: ", ")
-            stateArtist = artists.isEmpty ? "Spotify DJ" : artists
+            if !artists.isEmpty { stateArtist = artists }
             if let trackDuration = (track["duration_ms"] as? NSNumber)?.doubleValue, trackDuration > 0 {
                 durationMs = trackDuration
             }
@@ -516,7 +527,7 @@ final class SpotifyWebDJController {
         if lastDurationMs > 0 {
             info[MPMediaItemPropertyPlaybackDuration] = lastDurationMs / 1000
         }
-        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = lastPositionMs / 1000
+        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = position()
         info[MPNowPlayingInfoPropertyPlaybackRate] = isPaused ? 0.0 : 1.0
         info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = 1.0
         info[MPMediaItemPropertyMediaType] = MPNowPlayingInfoMediaType.audio.rawValue

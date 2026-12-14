@@ -119,10 +119,12 @@ final class AppSettings {
     var theme: Theme { didSet { defaults.set(theme.rawValue, forKey: Keys.theme) } }
     /// The cover's colours drift behind Now Playing; off, they hold still.
     var animatesPlayerBackground: Bool { didSet { defaults.set(animatesPlayerBackground, forKey: Keys.animatedBackground) } }
-    var animatedArt: AnimatedArt { didSet { defaults.set(animatedArt.rawValue, forKey: Keys.animatedArt) } }
+    var animatedArt: AnimatedArt { didSet { defaults.set(animatedArt.rawValue, forKey: Keys.animatedArt); onArtworkSettingsChanged?() } }
     /// Smart Crop (de mus): el clip extendido del Lock Screen se genera desde la
     /// portada estatica. On by default; en la app la portada va tal cual.
-    var smartArtworkEnabled: Bool { didSet { defaults.set(smartArtworkEnabled, forKey: Keys.smartArtwork) } }
+    var smartArtworkEnabled: Bool { didSet { defaults.set(smartArtworkEnabled, forKey: Keys.smartArtwork); onArtworkSettingsChanged?() } }
+    /// Aviso al cambiar el arte animado a mitad de cancion (lo pone AppModel: refresca la Lock Screen ya).
+    @ObservationIgnored var onArtworkSettingsChanged: (() -> Void)?
     /// La portada de Now Playing en vertical reacciona a la inclinacion del
     /// iPhone (mus §81). ON por defecto; iOS solo, respeta Reduce Motion.
     var tiltArtworkEnabled: Bool { didSet { defaults.set(tiltArtworkEnabled, forKey: Keys.tiltArtwork) } }

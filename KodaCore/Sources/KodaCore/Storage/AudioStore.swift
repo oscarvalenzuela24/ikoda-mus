@@ -307,16 +307,23 @@ public final class AudioStore: @unchecked Sendable {
                 version == self.saveVersion ? Array(self.entries.values) : nil
             }
             guard let snapshot, let data = try? JSONEncoder().encode(snapshot) else { return }
-            try? data.write(to: self.indexFile, options: .atomic)
+            // Recomprobar bajo lock justo antes de escribir: un flush() entre la
+            // foto y el write ya no puede ser pisado por esta copia vieja.
+            self.lock.withLock {
+                guard version == self.saveVersion else { return }
+                try? data.write(to: self.indexFile, options: .atomic)
+            }
         }
     }
 
     /// Write the index now, on this thread: the app is leaving the screen.
+    /// Bajo lock entero: foto+encode+write atomicos frente a scheduleSave.
     public func flush() {
-        let snapshot = lock.withLock {
+        lock.withLock {
             saveVersion += 1
-            return Array(entries.values)
+            if let data = try? JSONEncoder().encode(Array(entries.values)) {
+                try? data.write(to: indexFile, options: .atomic)
+            }
         }
-        if let data = try? JSONEncoder().encode(snapshot) { try? data.write(to: indexFile, options: .atomic) }
     }
 }

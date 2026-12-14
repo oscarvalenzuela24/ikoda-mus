@@ -145,7 +145,13 @@ public final class Downloads {
     // MARK: Changing
 
     /// Abre un lote: los `download` siguientes suman al mismo total (sin reinicio entre trozos).
+    /// Si no hay nada en marcha, el lote nuevo empieza contando desde cero (antes
+    /// la segunda playlist seguia con el total/finished de la primera).
     public func beginBatch() {
+        if progress == nil && !batchOpen {
+            batchTotal = 0
+            batchFinished = 0
+        }
         batchOpen = true
     }
 
@@ -241,7 +247,11 @@ public final class Downloads {
                 let stream = try await music.stream(for: id, quality: quality)
                 store.prepare(stream, song: songs.first { $0.id == id } ?? song)
                 // Without its length the file can't be laid out; a later answer may have it.
-                guard stream.contentLength != nil else { throw MusicError.network }
+                // Se olvida la URL cacheada: si no, cada ciclo re-resuelve lo mismo sin salida.
+                guard stream.contentLength != nil else {
+                    await music.forgetStream(id)
+                    throw MusicError.network
+                }
                 states[id] = .downloading(progress(id))
                 try await Self.fill(id, from: stream, session: session, store: store) { [weak self] in
                     guard let self, self.states[id] != nil else { return }
@@ -265,9 +275,12 @@ public final class Downloads {
                 // botCheck es especial: este ciclo ya intento el token guardado y uno
                 // fresco, y el fresco quedo guardado pese a ser rechazado, asi que el
                 // siguiente ciclo desperdiciaria su primer intento en el mismo token.
-                // Espera minima mayor (30 s) y rotacion tras la pausa: el proximo ciclo
-                // estrena token (concurrentes se deduplican en VisitorIdentity).
-                let refusedIdentity = (error as? MusicError) == .botCheck
+                // Un 403 de googlevideo en fill tras el reintento inmediato entra en
+                // el mismo camino: su URL cacheada esta muerta y reciclarla ocupaba
+                // un slot de los 4 para siempre. Espera minima mayor (30 s) y
+                // rotacion tras la pausa: el proximo ciclo estrena token y URL
+                // (concurrentes se deduplican en VisitorIdentity).
+                let refusedIdentity = (error as? MusicError) == .botCheck || (error as? URLError)?.code == .badServerResponse
                 states[id] = .waiting
                 try? await Task.sleep(for: refusedIdentity ? max(delay, .seconds(30)) : delay)
                 if refusedIdentity && !Task.isCancelled {

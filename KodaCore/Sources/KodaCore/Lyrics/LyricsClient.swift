@@ -60,6 +60,11 @@ public struct LyricsClient: Sendable {
         await Self.cache.clear()
     }
 
+    /// Write pending lyrics to disk now (app leaving the screen).
+    public func flushCache() async {
+        await Self.cache.flush()
+    }
+
     // MARK: Choosing
 
     private func best(_ query: Query, sources: [LyricsSource]) async -> Lyrics? {
@@ -235,19 +240,42 @@ private actor LyricsCache {
 
     private var saveTask: Task<Void, Never>?
 
+    /// Generacion de guardado (con lock propio: el task diferido la lee sin
+    /// saltar al actor). clear()/flush() la suben para invalidar lo en vuelo.
+    private final class GenerationBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+        func next() -> Int { lock.lock(); defer { lock.unlock() }; value += 1; return value }
+        func isCurrent(_ generation: Int) -> Bool { lock.lock(); defer { lock.unlock() }; return generation == value }
+    }
+    private static let saveGenerations = GenerationBox()
+
     /// Guardado diferido: copia en el actor, codifica y escribe fuera (no bloquea busquedas).
     private func save() {
         let snapshot = diskEntries
         let url = fileURL
+        let generation = Self.saveGenerations.next()
         saveTask?.cancel()
         saveTask = Task.detached(priority: .utility) {
             try? await Task.sleep(for: .milliseconds(500))
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, Self.saveGenerations.isCurrent(generation) else { return }
             try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if let data = try? JSONEncoder().encode(snapshot) {
+            if let data = try? JSONEncoder().encode(snapshot), Self.saveGenerations.isCurrent(generation) {
                 try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             }
         }
+    }
+
+    /// Escritura inmediata de lo pendiente (al salir de la pantalla): invalida
+    /// el diferido en vuelo para que no pise esta copia mas nueva.
+    func flush() {
+        loadIfNeeded()
+        _ = Self.saveGenerations.next()
+        saveTask?.cancel()
+        saveTask = nil
+        guard let data = try? JSONEncoder().encode(diskEntries) else { return }
+        try? FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 
     subscript(id: String) -> Lyrics? {
@@ -265,6 +293,7 @@ private actor LyricsCache {
 
     func clear() {
         loadIfNeeded()
+        _ = Self.saveGenerations.next()
         saveTask?.cancel()
         saveTask = nil
         entries = [:]
