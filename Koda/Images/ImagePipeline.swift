@@ -69,7 +69,7 @@ actor ImagePipeline {
         // Leer+decodificar fuera del actor: la portada persistida se sirve primero
         // (cualquier variante, sin red) y el decode no serializa los demas loads.
         let session = self.session
-        let task = Task.detached(priority: .utility) {
+        let task = Task<PlatformImage?, Never>.detached(priority: .utility) {
             if let local = Self.localImage(for: url, pixels: pixels) { return local }
             guard let (data, response) = try? await session.data(from: url),
                   (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
