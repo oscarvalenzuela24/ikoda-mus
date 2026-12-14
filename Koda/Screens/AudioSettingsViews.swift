@@ -42,7 +42,7 @@ struct EqualizerSettingsView: View {
                     .accessibilityAddTraits(player.equalizer == preset ? .isSelected : [])
                 }
             } footer: {
-                Text("The equalizer shapes every song you play, from the next moment of the one playing. Songs that are boosted are played a little quieter, so loud ones never distort.")
+                Text("The equalizer shapes every song you play, from the next moment of the one playing. Songs that are boosted are played a little quieter, so loud ones never distort. QCY H3s and Soundcore V20i are tuned for those headphones; the EQ does not apply to the Spotify DJ here or to Spotify playing on another device. Don't stack it with the EQ in the headphone makers' apps.")
             }
         }
         .sensoryFeedback(.selection, trigger: player.equalizer)

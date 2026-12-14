@@ -22,11 +22,41 @@ enum SmartCropFallback {
         var image: UIImage
     }
 
+    /// Clips YA generados y finales en disco, sin pedir la fuente: si existen,
+    /// la Lock Screen los sirve aunque la variante 720 ya no este en URLCache
+    /// (antes se pedian red primero y sin ella se perdian clips hechos).
+    /// Final = existe y sin marca provisional `.nv` (misma regla que el loader).
+    private static func existingFinalClips(hash: String) -> (square: URL?, tall: URL?, tallJPEG: URL?) {
+        let fm = FileManager.default
+        let square = directory.appendingPathComponent("art-\(hash)_1x1v3.mp4")
+        let tallB = directory.appendingPathComponent("art-\(hash)_3x4v15b.mp4")
+        let tallA = directory.appendingPathComponent("art-\(hash)_3x4v15a.mp4")
+        let marker = directory.appendingPathComponent("art-\(hash)_3x4v15a.nv")
+        let exists = { (u: URL) in fm.fileExists(atPath: u.path) }
+        let finalTall = exists(marker) ? nil : (exists(tallB) ? tallB : (exists(tallA) ? tallA : nil))
+        let tallJPEG: URL?
+        if exists(directory.appendingPathComponent("art-\(hash)_tall15b.jpg")) {
+            tallJPEG = directory.appendingPathComponent("art-\(hash)_tall15b.jpg")
+        } else if exists(directory.appendingPathComponent("art-\(hash)_tall15a.jpg")) {
+            tallJPEG = directory.appendingPathComponent("art-\(hash)_tall15a.jpg")
+        } else {
+            tallJPEG = nil
+        }
+        return (exists(square) ? square : nil, finalTall, tallJPEG)
+    }
+
     private static func clips(for song: Song, allowBackground: Bool = false) async -> Made? {
         guard !song.isVideo, let artwork = song.artwork else { return nil }
         let url = artwork.url(pixels: 720)
-        guard let image = await ImagePipeline.shared.image(url, pixels: 720) else { return nil }
         let hash = SmartCropLoader.hash(for: url)
+        let existing = existingFinalClips(hash: hash)
+        if existing.square != nil || existing.tall != nil {
+            // `image` aqui no lo lee ningun llamante (solo importan los ficheros):
+            // la persistida local si esta; si no, un placeholder vacio.
+            let image = ImagePipeline.localImage(for: url, pixels: 720) ?? UIImage()
+            return Made(square: existing.square, tall: existing.tall, tallJPEG: existing.tallJPEG, hash: hash, image: image)
+        }
+        guard let image = await ImagePipeline.shared.image(url, pixels: 720) else { return nil }
         let made = await SmartCropLoader.makeClips(image: image, hash: hash, directory: directory, allowBackground: allowBackground)
         guard made.square != nil || made.tall != nil else { return nil }
         let fm = FileManager.default

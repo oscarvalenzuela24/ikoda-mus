@@ -48,6 +48,12 @@ actor ImagePipeline {
     func image(_ url: URL, pixels: Int) async -> PlatformImage? {
         let key = Self.key(url, pixels)
         if let hit = memory.object(forKey: key as NSString) { return hit }
+        // Portada persistida de una cancion descargada: primero el fichero local
+        // (sirve cualquier variante/tamano, tambien sin red). Las demas, a red.
+        if let local = Self.localImage(for: url, pixels: pixels) {
+            memory.setObject(local, forKey: key as NSString, cost: Self.cost(local))
+            return local
+        }
         if let running = inFlight[key] { return await running.value }
         let task = Task<PlatformImage?, Never> {
             guard let (data, response) = try? await session.data(from: url),
@@ -61,6 +67,62 @@ actor ImagePipeline {
             memory.setObject(image, forKey: key as NSString, cost: Self.cost(image))
         }
         return image
+    }
+
+    // MARK: Portada persistida de descargas
+
+    /// Donde viven los bytes de la foto de cada cancion descargada (AppSupport/Koda,
+    /// junto al Audio): sin esto, "descargada" solo guardaba la URL y la foto
+    /// dependia de una URLCache evictable y, encima, de la variante exacta pedida.
+    nonisolated static var persistedDirectory: URL {
+        URL.applicationSupportDirectory.appending(path: "Koda/Artwork")
+    }
+
+    /// La misma imagen a 720 px, venga en la variante que venga (misma regla de
+    /// hosts que `Artwork.url(pixels:)`): clave unica por portada.
+    private nonisolated static func canonical720(_ url: URL) -> URL {
+        let string = url.absoluteString
+        guard string.contains("googleusercontent.com") || string.contains("ggpht.com"),
+              let separator = string.lastIndex(of: "=") else { return url }
+        let head = string[..<separator]
+        var directives = String(string[separator...])
+        directives = directives.replacingOccurrences(of: #"w\d+-h\d+"#, with: "w720-h720", options: .regularExpression)
+        directives = directives.replacingOccurrences(of: #"(?<![a-z])s\d+"#, with: "s720", options: .regularExpression)
+        return URL(string: head + directives) ?? url
+    }
+
+    private nonisolated static func persistedFile(forCanonical url: URL) -> URL {
+        persistedDirectory.appending(path: "art-\(SmartCropLoader.hash(for: url)).jpg")
+    }
+
+    /// Hay bytes guardados de esta portada (marcador de reintento: lo que falta,
+    /// se vuelve a intentar; no hace falta ningun flag aparte).
+    nonisolated static func hasPersisted(artwork: Artwork) -> Bool {
+        FileManager.default.fileExists(atPath: persistedFile(forCanonical: artwork.url(pixels: 720)).path)
+    }
+
+    /// La imagen persistida para cualquier variante/tamano pedido, sin red.
+    nonisolated static func localImage(for url: URL, pixels: Int) -> PlatformImage? {
+        let file = persistedFile(forCanonical: canonical720(url))
+        guard let data = try? Data(contentsOf: file), !data.isEmpty else { return nil }
+        return downsample(data, pixels: pixels)
+    }
+
+    /// Descarga y guarda los bytes canonicos (720) de la portada. Idempotente:
+    /// si el fichero ya existe no toca la red (dedupe por album incluido).
+    func persist(artwork: Artwork) async -> Bool {
+        let canonical = artwork.url(pixels: 720)
+        let file = Self.persistedFile(forCanonical: canonical)
+        if FileManager.default.fileExists(atPath: file.path) { return true }
+        guard let (data, response) = try? await session.data(from: canonical),
+              (response as? HTTPURLResponse)?.statusCode == 200, !data.isEmpty else { return false }
+        try? FileManager.default.createDirectory(at: Self.persistedDirectory, withIntermediateDirectories: true)
+        do {
+            try data.write(to: file, options: .atomic)
+            return true
+        } catch {
+            return false
+        }
     }
 
     /// The request handler runs on a MediaPlayer queue, so it must not be main-actor isolated.

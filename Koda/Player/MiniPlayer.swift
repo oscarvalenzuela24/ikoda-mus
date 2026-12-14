@@ -111,8 +111,9 @@ struct PlayPauseButton: View {
 
     var body: some View {
         let ext = app.spotifyExternal?.isActive == true ? app.spotifyExternal : nil
-        let playing = ext.map { !$0.isPaused } ?? player.wantsToPlay
-        let buffering = ext == nil && player.isBuffering
+        let dj = app.spotifyDJ?.isActive == true ? app.spotifyDJ : nil
+        let playing = ext.map { !$0.isPaused } ?? dj.map { !$0.isPaused } ?? player.wantsToPlay
+        let buffering = ext == nil && dj == nil && player.isBuffering
         return Button {
             taps += 1
             player.togglePlayPause(from: "the play button")
@@ -133,7 +134,7 @@ struct PlayPauseButton: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .disabled(ext == nil && player.current == nil)
+        .disabled(ext == nil && dj == nil && player.current == nil)
         .sensoryFeedback(.impact(weight: .medium), trigger: taps)
         .accessibilityLabel(playing ? "Pause" : "Play")
         .accessibilityValue(buffering ? "Loading" : "")

@@ -517,14 +517,17 @@ struct SpotifyPlaylistDetailView: View {
         // No depende de que los bytes terminen: la fila muestra el estado de
         // descarga en vivo y suena en cuanto cada cancion este lista.
         app.library.upsertUserPlaylist(sourceId: "spotify-playlist:\(playlist.id)", named: playlist.name, songs: allSongs)
-        // Letras para lo que ya estaba descargado (lo nuevo lo calienta el
-        // hook de Downloads al terminar cada cancion). En segundo plano.
+        // Letras (y foto persistida) para lo que ya estaba descargado (lo nuevo
+        // lo calienta el hook de Downloads al terminar cada cancion). En segundo plano.
         let already = allSongs.filter { app.downloads.state(of: $0) == .downloaded }
         if !already.isEmpty {
             let client = app.lyrics
             let sources = app.settings.lyricsSources
             Task.detached(priority: .utility) {
                 for song in already {
+                    if let artwork = song.artwork {
+                        _ = await ImagePipeline.shared.persist(artwork: artwork)
+                    }
                     _ = await client.lyrics(for: song, sources: sources)
                 }
             }

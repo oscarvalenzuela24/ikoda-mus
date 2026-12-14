@@ -20,14 +20,15 @@ struct Scrubber: View {
         // outgoing song's bar fades smoothly, so the timeline runs at frame rate then.
         TimelineView(.animation(minimumInterval: player.mixing == nil ? 0.25 : 1.0 / 30)) { context in
             let ext = app.spotifyExternal?.isActive == true ? app.spotifyExternal : nil
-            let extDuration = ext?.durationSec ?? 0
-            let duration = max(ext != nil ? extDuration : player.duration, 1)
-            let fraction = dragFraction ?? min(1, (ext?.position(at: context.date) ?? player.position(at: context.date)) / duration)
-            let mixing = ext == nil ? player.mixing : nil
+            let dj = app.spotifyDJ?.isActive == true ? app.spotifyDJ : nil
+            let remoteDuration = ext?.durationSec ?? dj?.durationSec ?? 0
+            let duration = max(ext != nil || dj != nil ? remoteDuration : player.duration, 1)
+            let fraction = dragFraction ?? min(1, (dj?.position(at: context.date) ?? ext?.position(at: context.date) ?? player.position(at: context.date)) / duration)
+            let mixing = ext == nil && dj == nil ? player.mixing : nil
             // mus: lo reproducido nace del color del album y se funde a blanco
             // en la cabeza. El degradado abarca solo lo ya reproducido, asi el
             // final siempre es blanco como hasta ahora.
-            let elapsedStart = (ext?.palette.palette.accent ?? app.nowPlayingPalette.palette.accent).readable(in: .dark)
+            let elapsedStart = (ext?.palette.palette.accent ?? dj?.palette.palette.accent ?? app.nowPlayingPalette.palette.accent).readable(in: .dark)
             VStack(spacing: 6) {
                 GeometryReader { geometry in
                     let width = geometry.size.width
@@ -46,7 +47,7 @@ struct Scrubber: View {
                             .frame(width: max(0, width * fraction))
                     }
                     // Light runs along the bar while the song loads or the network catches up.
-                    .shimmer(ext == nil && player.isBuffering)
+                    .shimmer(ext == nil && dj == nil && player.isBuffering)
                     .clipShape(.capsule)
                     .frame(height: dragFraction == nil ? 6 : 12)
                     .frame(maxHeight: .infinity)
@@ -56,15 +57,18 @@ struct Scrubber: View {
                             .onChanged { value in
                                 let start = dragStart ?? (Platform.isMac
                                     ? min(1, max(0, value.startLocation.x / width))
-                                    : min(1, (ext?.position() ?? player.position()) / duration))
+                                    : min(1, (dj?.position() ?? ext?.position() ?? player.position()) / duration))
                                 dragStart = start
                                 dragFraction = min(1, max(0, start + value.translation.width / width))
                             }
                             .onEnded { _ in
                                 if let dragFraction, let dragStart, Platform.isMac || abs(dragFraction - dragStart) * width >= 1 {
                                     let liveExt = app.spotifyExternal?.isActive == true ? app.spotifyExternal : nil
-                                    let liveDuration = max(liveExt.map { $0.durationSec > 0 ? $0.durationSec : player.duration } ?? player.duration, 1)
-                                    if let liveExt {
+                                    let liveDj = app.spotifyDJ?.isActive == true ? app.spotifyDJ : nil
+                                    let liveDuration = max(liveDj.map { $0.durationSec > 0 ? $0.durationSec : player.duration } ?? liveExt.map { $0.durationSec > 0 ? $0.durationSec : player.duration } ?? player.duration, 1)
+                                    if let liveDj {
+                                        liveDj.seek(toSeconds: dragFraction * liveDuration)
+                                    } else if let liveExt {
                                         liveExt.seek(toSeconds: dragFraction * liveDuration)
                                     } else {
                                         player.seek(to: dragFraction * liveDuration)
@@ -99,8 +103,10 @@ struct Scrubber: View {
             .accessibilityValue("\(format(fraction * duration)) of \(format(duration))")
             .accessibilityAdjustableAction { direction in
                 let step: TimeInterval = direction == .increment ? 10 : -10
-                let base = ext?.position() ?? player.position()
-                if let ext {
+                let base = dj?.position() ?? ext?.position() ?? player.position()
+                if let dj {
+                    dj.seek(toSeconds: base + step)
+                } else if let ext {
                     ext.seek(toSeconds: base + step)
                 } else {
                     player.seek(to: base + step)
@@ -108,7 +114,7 @@ struct Scrubber: View {
             }
         }
         .sensoryFeedback(.selection, trigger: dragFraction == nil)
-        .disabled((app.spotifyExternal?.isActive != true && player.phase != .ready) || (app.spotifyExternal?.isActive == true && (app.spotifyExternal?.durationSec ?? 0) == 0))
+        .disabled((app.spotifyExternal?.isActive != true && app.spotifyDJ?.isActive != true && player.phase != .ready) || (app.spotifyExternal?.isActive == true && (app.spotifyExternal?.durationSec ?? 0) == 0) || (app.spotifyDJ?.isActive == true && (app.spotifyDJ?.durationSec ?? 0) == 0))
     }
 
     private func format(_ seconds: TimeInterval) -> String {

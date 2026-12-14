@@ -136,6 +136,9 @@ struct RootView: View {
             } else if let dj = model.spotifyDJ, dj.isActive {
                 SpotifyDJMiniBar(controller: dj)
                     .matchedTransitionSource(id: "player", in: playerTransition)
+                    .onTapGesture { showsNowPlaying = true }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityAction(named: "Open Now Playing") { showsNowPlaying = true }
             } else {
                 MiniPlayer { showsNowPlaying = true }
                     .matchedTransitionSource(id: "player", in: playerTransition)

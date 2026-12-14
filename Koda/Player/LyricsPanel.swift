@@ -14,6 +14,12 @@ struct LyricsPanel: View {
         app.spotifyExternal?.isActive == true ? app.spotifyExternal : nil
     }
 
+    /// DJ web de Spotify: su cancion tambien lleva letra portadora (nunca llega
+    /// a Player/Library/LikeButton, igual que la externa).
+    private var dj: SpotifyWebDJController? {
+        app.spotifyDJ?.isActive == true ? app.spotifyDJ : nil
+    }
+
     /// La cancion efectiva: la externa (portadora) o la local.
     private var effectiveSong: Song? {
         if let ext = external {
@@ -21,6 +27,12 @@ struct LyricsPanel: View {
             return Song(id: "spotify:\(ext.trackId)", title: ext.stateTitle, artistLine: ext.stateArtist,
                         artists: [], album: ext.albumTitle.map { AlbumRef(id: "", title: $0) },
                         duration: ext.durationSec > 0 ? ext.durationSec : nil, artwork: ext.artwork)
+        }
+        if let dj {
+            guard !dj.trackId.isEmpty else { return nil }
+            return Song(id: "spotify:\(dj.trackId)", title: dj.stateTitle, artistLine: dj.stateArtist,
+                        artists: [], album: dj.albumTitle.map { AlbumRef(id: "", title: $0) },
+                        duration: dj.durationSec > 0 ? dj.durationSec : nil, artwork: dj.artwork)
         }
         return player.current
     }
@@ -43,7 +55,7 @@ struct LyricsPanel: View {
                 }
                 .scrollIndicators(.hidden)
             case .loaded(.synced(let lines)?):
-                SyncedLyrics(lines: lines, external: external, song: effectiveSong)
+                SyncedLyrics(lines: lines, external: external, dj: dj, song: effectiveSong)
             }
         }
         .frame(maxHeight: .infinity)

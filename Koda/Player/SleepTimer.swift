@@ -15,6 +15,8 @@ final class SleepTimer {
     private let player: Player
     /// Sesion externa (la pone AppModel): al expirar se pausa el aparato, no lo local.
     weak var external: SpotifyExternalSessionController?
+    /// DJ web de Spotify (la pone AppModel): al expirar se pausa el DJ, no lo local.
+    weak var dj: SpotifyWebDJController?
     private var task: Task<Void, Never>?
 
     static let presets = [5, 10, 15, 30, 45, 60, 90]
@@ -34,6 +36,8 @@ final class SleepTimer {
             guard !Task.isCancelled, let self, self.mode == .at(end) else { return }
             if let external, external.isActive {
                 external.pauseFromUI()
+            } else if let dj, dj.isActive {
+                dj.pauseFromUI()
             } else {
                 self.player.pause(from: "the sleep timer")
             }
@@ -77,6 +81,38 @@ final class SleepTimer {
             }
             return
         }
+        if let dj, dj.isActive {
+            // Como la externa: sin item local que termine, se vigila la posicion
+            // del DJ con ancla en la pista armada.
+            var lastTrackId = dj.trackId
+            var lastPosition = dj.position()
+            var lastDuration = dj.durationSec
+            task = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(1))
+                    guard let self, self.mode == .endOfSong else { return }
+                    guard let dj = self.dj, dj.isActive else {
+                        self.mode = .off
+                        return
+                    }
+                    let nearEnd = lastDuration > 0 && lastPosition >= lastDuration - 2
+                    if !dj.isPaused, dj.durationSec > 0, dj.position() >= dj.durationSec - 0.5 {
+                        dj.pauseFromUI()
+                        self.mode = .off
+                        return
+                    }
+                    if dj.trackId != lastTrackId, nearEnd {
+                        dj.pauseFromUI()
+                        self.mode = .off
+                        return
+                    }
+                    lastTrackId = dj.trackId
+                    lastPosition = dj.position()
+                    lastDuration = dj.durationSec
+                }
+            }
+            return
+        }
         player.stopsAtEndOfSong = true
         // The player clears the flag when it pauses; follow it so the timer shows off again.
         task = Task { [weak self] in
@@ -84,6 +120,7 @@ final class SleepTimer {
                 try? await Task.sleep(for: .seconds(1))
                 guard let self, self.mode == .endOfSong else { return }
                 if self.external?.isActive == true { self.stopAtEndOfSong(); return }
+                if self.dj?.isActive == true { self.stopAtEndOfSong(); return }
                 if !self.player.stopsAtEndOfSong {
                     self.mode = .off
                     return

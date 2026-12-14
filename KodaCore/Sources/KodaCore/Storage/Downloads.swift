@@ -195,6 +195,17 @@ public final class Downloads {
         }
         queue.removeAll { ids.contains($0) }
         self.songs.removeAll { ids.contains($0.id) }
+        // Foto persistida de las que salen: se borra el fichero solo si ninguna
+        // guardada comparte portada (mismo album). Misma ruta/clave que
+        // ImagePipeline.persist (AppSupport/Koda/Artwork, hash de la 720).
+        let removedHashes = Set(songs.compactMap { $0.artwork.map { SmartCropLoader.hash(for: $0.url(pixels: 720)) } })
+        if !removedHashes.isEmpty {
+            let remaining = Set(self.songs.compactMap { $0.artwork.map { SmartCropLoader.hash(for: $0.url(pixels: 720)) } })
+            for hash in removedHashes.subtracting(remaining) {
+                let file = URL.applicationSupportDirectory.appending(path: "Koda/Artwork/art-\(hash).jpg")
+                try? FileManager.default.removeItem(at: file)
+            }
+        }
         store.removeDownloads(Array(ids))
         bytes = store.downloadBytes
         pump()

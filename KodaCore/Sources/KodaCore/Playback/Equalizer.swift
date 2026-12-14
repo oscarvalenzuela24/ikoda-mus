@@ -4,7 +4,8 @@ import Foundation
 /// an octave apart, from 32 Hz to 16 kHz.
 public enum EqualizerPreset: String, CaseIterable, Identifiable, Sendable {
     case off, acoustic, bassBooster, bassReducer, classical, dance, deep, electronic, hipHop, jazz, latin,
-         loudness, lounge, piano, pop, rnb, rock, smallSpeakers, spokenWord, trebleBooster, trebleReducer, vocalBooster
+         loudness, lounge, piano, pop, rnb, rock, smallSpeakers, spokenWord, trebleBooster, trebleReducer, vocalBooster,
+         qcyH3s, soundcoreV20i
 
     public var id: Self { self }
 
@@ -32,6 +33,8 @@ public enum EqualizerPreset: String, CaseIterable, Identifiable, Sendable {
         case .trebleBooster: "Treble Booster"
         case .trebleReducer: "Treble Reducer"
         case .vocalBooster: "Vocal Booster"
+        case .qcyH3s: "QCY H3s"
+        case .soundcoreV20i: "Soundcore V20i"
         }
     }
 
@@ -60,6 +63,13 @@ public enum EqualizerPreset: String, CaseIterable, Identifiable, Sendable {
         case .trebleBooster: [0, 0, 0, 0, 0, 1, 2.5, 3.5, 4.5, 5.5]
         case .trebleReducer: [0, 0, 0, 0, 0, -1, -2.5, -3.5, -4.5, -5.5]
         case .vocalBooster: [-1.5, -3, -3, 1.5, 3.5, 3.5, 3, 1.5, 0, -1.5]
+        // Tus auriculares. QCY H3s: la curva de la comunidad que ya usaba mus (§81),
+        // recorta el grave abundante del H3s y abre el aire. Soundcore V20i [estimado]:
+        // auricular abierto de conduccion aerea, sin sello; el subgrave es debil por
+        // fisica, asi que nada de inflar 32-125 Hz (empuja el driver a distorsionar) y
+        // claridad en presencia/agudos. El preamp de `design` evita el clip digital.
+        case .qcyH3s: [-5, -4, -3, -2, -2, -3, 1, 1, 3, 4]
+        case .soundcoreV20i: [-1, 0, 2, 2, 1, 1, 2, 3, 4, 3]
         }
     }
 }

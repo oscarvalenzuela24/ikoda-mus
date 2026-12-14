@@ -30,6 +30,12 @@ final class SpotifyWebDJController {
     private(set) var stateArtist = ""
     private(set) var isPaused = true
     var lastError: String?
+    /// Id de Spotify de la cancion del momento (nil/vacio hasta el primer estado):
+    /// alimenta la misma superficie que la sesion externa (letra portadora).
+    private(set) var trackId = ""
+    /// Paleta de la portada del DJ, para que el reproductor se pinte con ella
+    /// como manda la sesion externa.
+    let palette = PaletteModel()
 
     private let auth: SpotifyAuth
     private let api: SpotifyAPIClient
@@ -44,7 +50,7 @@ final class SpotifyWebDJController {
 
     private var webView: WKWebView?
     private var bridge: DJBridge?
-    private var sdkDeviceId: String?
+    private(set) var sdkDeviceId: String?
     private var readyContinuation: CheckedContinuation<String, Error>?
     private var tokenForceRefresh = false
     private var supplyChain: Task<Void, Never>?
@@ -55,9 +61,22 @@ final class SpotifyWebDJController {
 
     private var lastPositionMs: Double = 0
     private var lastDurationMs: Double = 0
+    private var fetchedAt: Date = .distantPast
     private var lastAlbumName: String?
     private var lastArtworkURL: URL?
     private var lastArtworkImage: PlatformImage?
+
+    var artwork: Artwork? { lastArtworkURL.map { Artwork(url: $0) } }
+    var albumTitle: String? { lastAlbumName }
+    var durationSec: Double { lastDurationMs / 1000 }
+
+    /// Posicion interpolada entre sondeos (espejo de la sesion externa).
+    func position(at date: Date = Date()) -> TimeInterval {
+        let base = lastPositionMs / 1000
+        let advanced = isPaused ? 0 : date.timeIntervalSince(fetchedAt)
+        let value = base + advanced
+        return durationSec > 0 ? min(value, durationSec) : value
+    }
 
     init(auth: SpotifyAuth, api: SpotifyAPIClient, player: Player) {
         self.auth = auth
@@ -186,6 +205,9 @@ final class SpotifyWebDJController {
         stateTitle = ""
         stateArtist = ""
         isPaused = true
+        trackId = ""
+        fetchedAt = .distantPast
+        palette.reset()
         lastArtworkURL = nil
         lastArtworkImage = nil
     }
@@ -240,6 +262,39 @@ final class SpotifyWebDJController {
     /// Play/pause desde la mini-barra del DJ.
     func toggleFromUI() {
         _ = handle(.toggle)
+    }
+
+    // Espejo de la sesion externa: el reproductor en modo musica manda sobre
+    // el DJ con las mismas llamadas que manda sobre Alexa/app.
+    func nextFromUI() {
+        _ = handle(.next)
+    }
+
+    func previousFromUI() {
+        _ = handle(.previous)
+    }
+
+    func pauseFromUI() {
+        _ = handle(.pause)
+    }
+
+    func resumeFromUI() {
+        _ = handle(.play)
+    }
+
+    /// Busqueda expresa (scrubber / botones ±): ancla optimista + REST al SDK.
+    func seek(toSeconds seconds: TimeInterval) {
+        guard isActive else { return }
+        lastPositionMs = max(0, seconds) * 1000
+        fetchedAt = Date()
+        publishNowPlaying()
+        let api = self.api
+        let deviceId = sdkDeviceId
+        let ms = Int(max(0, seconds) * 1000)
+        Task { @MainActor in
+            try? await api.seek(deviceId: deviceId, positionMs: ms)
+            _ = await evaluate("window.__musDJ && window.__musDJ.fetchState()")
+        }
     }
 
     private func handle(_ command: ExternalPlaybackCommand) -> Bool {
@@ -420,9 +475,11 @@ final class SpotifyWebDJController {
         guard isActive || isStarting else { return }
         if let paused = data["paused"] as? Bool { isPaused = paused }
         if !isPaused { playbackFailures = 0 }
+        fetchedAt = Date()
         lastPositionMs = (data["position"] as? NSNumber)?.doubleValue ?? lastPositionMs
         var durationMs = (data["duration"] as? NSNumber)?.doubleValue ?? 0
         if let track = data["track"] as? [String: Any] {
+            if let id = track["id"] as? String, !id.isEmpty { trackId = id }
             stateTitle = track["name"] as? String ?? "DJ de Spotify"
             let artists = ((track["artists"] as? [String]) ?? []).joined(separator: ", ")
             stateArtist = artists.isEmpty ? "Spotify DJ" : artists
@@ -435,6 +492,7 @@ final class SpotifyWebDJController {
                     lastArtworkURL = url
                     lastArtworkImage = nil
                     Task { @MainActor in
+                        await palette.load(Artwork(url: url))
                         if let image = await ImagePipeline.shared.image(url, pixels: 600), lastArtworkURL == url, isActive || isStarting {
                             lastArtworkImage = image
                             publishNowPlaying()

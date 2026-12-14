@@ -9,6 +9,10 @@ struct QueuePanel: View {
     /// What the last Clear or Remove took out, offered back for a few seconds.
     @State private var undo: Undo?
     @State private var removals = 0
+    /// Cola del DJ web (bajo demanda al abrir el panel, como la externa).
+    @State private var djQueueCurrent: SpotifyTrack?
+    @State private var djQueueTracks: [SpotifyTrack] = []
+    @State private var djQueueNote: String?
 
     private enum Undo: Equatable {
         case cleared([Song])
@@ -27,6 +31,10 @@ struct QueuePanel: View {
         Group {
             if let ext = model.spotifyExternal, ext.isActive {
                 externalQueue(ext)
+            } else if let dj = model.spotifyDJ, dj.isActive {
+                // Con el DJ sonando manda Spotify, no la cola local residual:
+                // la rama local ni se instancia (moverla sonaria local por error).
+                djQueue(dj)
             } else {
                 localBody
             }
@@ -108,6 +116,72 @@ struct QueuePanel: View {
             ext.setQueueWanted(true)
         }
         .onDisappear { ext.setQueueWanted(false) }
+    }
+
+    /// Cola del DJ web por REST (su dispositivo SDK): solo lectura. La sesion
+    /// la lleva Spotify y su API no deja mover, quitar ni saltar a un tema
+    /// concreto de la cola: Anterior/Siguiente es como se navega el DJ.
+    private func djQueue(_ dj: SpotifyWebDJController) -> some View {
+        VStack(spacing: 12) {
+            HStack {
+                Text("DJ de Spotify")
+                    .font(.scaled(.headline))
+                    .foregroundStyle(Color.primary)
+                Spacer()
+                Text(dj.stateTitle.isEmpty ? "Spotify DJ" : dj.stateTitle)
+                    .font(.scaled(.subheadline))
+                    .foregroundStyle(Color.secondary)
+                    .lineLimit(1)
+            }
+            List {
+                Section {
+                    if let current = djQueueCurrent {
+                        ExternalQueueRow(track: current)
+                            .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+                            .listRowBackground(Color.clear)
+                            .listRowSeparatorTint(Color.primary.opacity(0.15))
+                    }
+                    ForEach(Array(djQueueTracks.enumerated()), id: \.offset) { _, track in
+                        ExternalQueueRow(track: track)
+                            .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+                            .listRowBackground(Color.clear)
+                            .listRowSeparatorTint(Color.primary.opacity(0.15))
+                    }
+                    if djQueueCurrent == nil && djQueueTracks.isEmpty {
+                        Text("Sin cola a la vista todavia.")
+                            .foregroundStyle(Color.secondary)
+                    }
+                    if let note = djQueueNote {
+                        Text(note)
+                            .font(.scaled(.footnote))
+                            .foregroundStyle(Color.secondary)
+                    }
+                    Text("La sesion del DJ la lleva Spotify: su cola no se puede mover, quitar ni saltar a un tema concreto desde aqui. Usa Anterior/Siguiente para moverte entre canciones.")
+                        .font(.scaled(.footnote))
+                        .foregroundStyle(Color.secondary)
+                }
+            }
+            .listStyle(.plain)
+            .scrollEdgeEffectStyle(.soft, for: .all)
+            .scrollContentBackground(.hidden)
+            .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.04),
+                                          .init(color: .black, location: 0.94), .init(color: .clear, location: 1)],
+                                 startPoint: .top, endPoint: .bottom))
+        }
+        .task(id: dj.sdkDeviceId) { await loadDJQueue(dj) }
+    }
+
+    private func loadDJQueue(_ dj: SpotifyWebDJController) async {
+        guard let deviceId = dj.sdkDeviceId else { return }
+        do {
+            let queue = try await model.spotifyAPI.queue(deviceId: deviceId)
+            guard dj.isActive, dj.sdkDeviceId == deviceId else { return }
+            djQueueCurrent = queue.currentlyPlaying
+            djQueueTracks = queue.queue
+            djQueueNote = nil
+        } catch {
+            if dj.isActive { djQueueNote = error.localizedDescription }
+        }
     }
 
     private var localBody: some View {

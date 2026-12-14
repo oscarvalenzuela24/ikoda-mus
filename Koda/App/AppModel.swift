@@ -160,6 +160,7 @@ final class AppModel {
         home = HomeModel(profile: roster.activeID)
         sleepTimer = SleepTimer(player: player)
         sleepTimer.external = externalController
+        sleepTimer.dj = spotifyDJController
         let settings = settings
         // Songs can be gigabytes; they come back from YouTube, so they stay out of iCloud backups.
         var audioDirectory = directory.appending(path: "Audio")
@@ -171,11 +172,14 @@ final class AppModel {
         player.audioStore = audio
         let lyricsClient = lyrics
         downloads = Downloads(store: audio, music: music, onDownloaded: { song in
-            // Letra y portada quedan en cache (disco/personales) para escuchar sin conexion.
-            _ = await lyricsClient.lyrics(for: song, sources: settings.lyricsSources)
+            // Foto y letra quedan en disco para escuchar sin conexion. La foto
+            // primero y persistida como fichero (antes solo URLCache evictable a
+            // 600px, y Smart Crop pedia la variante 720: offline no habia portada).
             if let artwork = song.artwork {
+                _ = await ImagePipeline.shared.persist(artwork: artwork)
                 _ = await ImagePipeline.shared.image(artwork.url(pixels: 600), pixels: 600)
             }
+            _ = await lyricsClient.lyrics(for: song, sources: settings.lyricsSources)
         })
         player.onSongStarted = { [library, videos, weak spotifyDJController, weak externalController] song in
             // Koda suena: fuera cede la escena al momento (el DJ web para, y
@@ -249,6 +253,26 @@ final class AppModel {
             Task.detached(priority: .utility) {
                 for song in downloadedSongs where await lyricsClient.isCached(song: song, sources: lyricSources) == false {
                     _ = await lyricsClient.lyrics(for: song, sources: lyricSources)
+                }
+            }
+        }
+        // Lo mismo con la foto de las ya descargadas (las descargadas antes de que
+        // se persistiera nunca pasaron por el hook): filtrar las que no tienen
+        // fichero y acotar a 20 por arranque; lo persistido sale del filtro, asi
+        // que cada arranque avanza hasta cubrir la biblioteca sin machacar la red.
+        let downloadedArtworkSongs = Array(
+            downloads.songs.filter { song in
+                downloads.state(of: song) == .downloaded
+                    && (song.artwork.map { !ImagePipeline.hasPersisted(artwork: $0) } ?? false)
+            }
+            .prefix(20)
+        )
+        if !downloadedArtworkSongs.isEmpty {
+            Task.detached(priority: .utility) {
+                for song in downloadedArtworkSongs {
+                    if let artwork = song.artwork {
+                        _ = await ImagePipeline.shared.persist(artwork: artwork)
+                    }
                 }
             }
         }
@@ -411,7 +435,8 @@ final class AppModel {
     }
 
     /// Una sesion externa refleja: el reproductor abre aunque no haya cola local.
-    var nowPlayingExternalActive: Bool { spotifyExternal?.isActive == true }
+    /// El DJ web (sin cancion de Koda) tambien abre el reproductor en modo musica.
+    var nowPlayingExternalActive: Bool { spotifyExternal?.isActive == true || spotifyDJ?.isActive == true }
 
     func showNowPlaying(_ panel: NowPlayingView.Panel) {
         guard player.current != nil || nowPlayingExternalActive else { return }
