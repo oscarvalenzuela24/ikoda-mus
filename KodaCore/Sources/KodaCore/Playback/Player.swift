@@ -475,7 +475,7 @@ public final class Player {
     }
 
     public func seek(to seconds: TimeInterval) {
-        if offerExternal(.seek(to: seconds)) { return }
+        if offerExternal(.seek(seconds)) { return }
         let target = max(0, duration > 0 ? min(seconds, duration - 0.5) : seconds)
         if mixing != nil {
             // A seek mid-transition ends it: the old song goes, the new one plays plainly.
