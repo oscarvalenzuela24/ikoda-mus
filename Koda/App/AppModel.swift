@@ -179,7 +179,7 @@ final class AppModel {
         let audio = AudioStore(directory: audioDirectory, cacheLimit: settings.cacheLimit.rawValue)
         player.audioStore = audio
         let lyricsClient = lyrics
-        downloads = Downloads(store: audio, music: music, onDownloaded: { song in
+        downloads = Downloads(store: audio, music: music, onDownloaded: { [motionArtwork] song in
             // Foto y letra quedan en disco para escuchar sin conexion. La foto
             // primero y persistida como fichero (antes solo URLCache evictable a
             // 600px, y Smart Crop pedia la variante 720: offline no habia portada).
@@ -188,6 +188,15 @@ final class AppModel {
                 _ = await ImagePipeline.shared.image(artwork.url(pixels: 600), pixels: 600)
             }
             _ = await lyricsClient.lyrics(for: song, sources: settings.lyricsSources)
+            // Y si el album trae Animated Art de Apple, su loop vertical y su
+            // poster quedan guardados con la descarga: en la Lock Screen sale
+            // el arte ya hecho tambien sin conexion. Perezoso y deduplicado por
+            // album dentro de MotionArtwork; respeta el ajuste (Off = ni se busca).
+            if settings.animatedArt != .off, song.album != nil,
+               let covers = await motionArtwork.covers(for: song, allowsCellular: settings.animatedArt.allowsCellular) {
+                _ = await motionArtwork.loop(covers, shape: .tall, pixels: 720, allowsCellular: settings.animatedArt.allowsCellular)
+                _ = await motionArtwork.previewImage(covers, shape: .tall, pixels: 720, allowsCellular: settings.animatedArt.allowsCellular)
+            }
         })
         // Barrido de portadas persistidas huerfanas al arrancar (de descargas ya
         // borradas o cuyo hook aterrizo tras el borrado): solo las de las guardadas.
