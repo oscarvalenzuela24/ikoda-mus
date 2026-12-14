@@ -230,6 +230,10 @@ struct SearchView: View {
                         }
                     }
                     .padding(.horizontal, 20)
+                } else if library.searches.isEmpty {
+                    ProgressView()
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 40)
                 }
             }
             .padding(.vertical, 12)

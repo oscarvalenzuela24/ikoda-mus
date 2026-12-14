@@ -9,6 +9,7 @@ struct LyricsPanel: View {
     @Environment(AppModel.self) private var app
     @Environment(Player.self) private var player
     @State private var state: LoadState<Lyrics?> = .loading
+    @State private var reloadTick = 0
 
     private var external: SpotifyExternalSessionController? {
         app.spotifyExternal?.isActive == true ? app.spotifyExternal : nil
@@ -43,8 +44,15 @@ struct LyricsPanel: View {
             case .loading:
                 LyricsLoading()
             case .failed, .loaded(nil):
-                ContentUnavailableView("No Lyrics", systemImage: "quote.bubble", description: Text("Lyrics for this song aren't available."))
-                    .foregroundStyle(Color.primary)
+                VStack(spacing: 12) {
+                    ContentUnavailableView("No Lyrics", systemImage: "quote.bubble", description: Text("Lyrics for this song aren't available."))
+                        .foregroundStyle(Color.primary)
+                    Button("Try Again") {
+                        state = .loading
+                        reloadTick += 1
+                    }
+                    .font(.scaled(.subheadline.weight(.semibold)))
+                }
             case .loaded(.plain(let text)?):
                 ScrollView {
                     Text(text)
@@ -59,7 +67,7 @@ struct LyricsPanel: View {
             }
         }
         .frame(maxHeight: .infinity)
-        .task(id: LyricsRequest(songId: effectiveSong?.id, sources: app.settings.lyricsSources)) {
+        .task(id: LyricsRequest(songId: effectiveSong?.id, sources: app.settings.lyricsSources, reloadTick: reloadTick)) {
             guard let song = effectiveSong else {
                 if external == nil && dj == nil { state = .loaded(nil) }
                 return
@@ -77,4 +85,5 @@ struct LyricsPanel: View {
 private struct LyricsRequest: Equatable {
     var songId: String?
     var sources: [LyricsSource]
+    var reloadTick: Int = 0
 }

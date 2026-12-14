@@ -76,6 +76,11 @@ struct QueuePanel: View {
             }
             List {
                 Section {
+                    if let note = ext.queueNote {
+                        Text(note)
+                            .font(.scaled(.footnote))
+                            .foregroundStyle(Color.secondary)
+                    }
                     if let current = ext.queueCurrentlyPlaying {
                         ExternalQueueRow(track: current)
                             .contentShape(.rect)
@@ -100,11 +105,6 @@ struct QueuePanel: View {
                     }
                     if ext.queueTracks.isEmpty && ext.queueCurrentlyPlaying == nil {
                         Text("Nothing in this device's queue.")
-                            .foregroundStyle(Color.secondary)
-                    }
-                    if let note = ext.queueNote {
-                        Text(note)
-                            .font(.scaled(.footnote))
                             .foregroundStyle(Color.secondary)
                     }
                 }
@@ -139,6 +139,14 @@ struct QueuePanel: View {
             }
             List {
                 Section {
+                    if let note = djQueueNote {
+                        Text(note)
+                            .font(.scaled(.footnote))
+                            .foregroundStyle(Color.secondary)
+                    }
+                    Text("Spotify runs the DJ session: its queue can't be moved, removed or jumped to a specific song from here. Use Previous/Next to move around.")
+                        .font(.scaled(.footnote))
+                        .foregroundStyle(Color.secondary)
                     if let current = djQueueCurrent {
                         ExternalQueueRow(track: current)
                             .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
@@ -155,14 +163,6 @@ struct QueuePanel: View {
                         Text("No queue visible yet.")
                             .foregroundStyle(Color.secondary)
                     }
-                    if let note = djQueueNote {
-                        Text(note)
-                            .font(.scaled(.footnote))
-                            .foregroundStyle(Color.secondary)
-                    }
-                    Text("Spotify runs the DJ session: its queue can't be moved, removed or jumped to a specific song from here. Use Previous/Next to move around.")
-                        .font(.scaled(.footnote))
-                        .foregroundStyle(Color.secondary)
                 }
             }
             .listStyle(.plain)

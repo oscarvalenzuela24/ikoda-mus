@@ -225,18 +225,20 @@ final class SpotifyExternalSessionController {
     private func apply(_ state: SpotifyPlaybackState) {
         guard isActive else { return }
         let changedTrack = state.trackId != trackId
-        trackId = state.trackId
-        contextUri = state.contextUri
-        stateTitle = state.title
-        stateArtist = state.artistLine
-        albumTitle = state.albumTitle
-        durationMs = state.durationMs
+        // Solo se publica lo que cambia: asignar lo mismo en cada sondeo
+        // re-evaluaba todo Now Playing sin verse nada nuevo.
+        if trackId != state.trackId { trackId = state.trackId }
+        if contextUri != state.contextUri { contextUri = state.contextUri }
+        if stateTitle != state.title { stateTitle = state.title }
+        if stateArtist != state.artistLine { stateArtist = state.artistLine }
+        if albumTitle != state.albumTitle { albumTitle = state.albumTitle }
+        if durationMs != state.durationMs { durationMs = state.durationMs }
         progressMs = state.progressMs
         fetchedAt = Date()
-        isPaused = !state.isPlaying
-        shuffleOn = state.shuffleState
-        repeatState = state.repeatState
-        if let volume = state.deviceVolumePercent, volumeTask == nil {
+        if isPaused != !state.isPlaying { isPaused = !state.isPlaying }
+        if shuffleOn != state.shuffleState { shuffleOn = state.shuffleState }
+        if repeatState != state.repeatState { repeatState = state.repeatState }
+        if let volume = state.deviceVolumePercent, volumeTask == nil, volumePercent != volume {
             volumePercent = volume
         }
         if changedTrack {

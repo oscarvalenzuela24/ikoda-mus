@@ -3,6 +3,9 @@ import KodaCore
 import MediaPlayer
 import SwiftUI
 import WebKit
+#if os(iOS)
+import UIKit
+#endif
 
 /// El DJ de Spotify SONANDO LOCAL con voz, como en mus: una WKWebView oculta
 /// dedicada solo al DJ corre el Web Playback SDK (que ES un dispositivo
@@ -30,6 +33,9 @@ final class SpotifyWebDJController {
     private(set) var stateArtist = ""
     private(set) var isPaused = true
     var lastError: String?
+    /// Me gusta de la canción actual del DJ (nil = aún sin saber).
+    private(set) var currentTrackLiked: Bool?
+    @ObservationIgnored private var likedFetchInFlight = false
     /// Id de Spotify de la canción del momento (nil/vacio hasta el primer estado):
     /// alimenta la misma superficie que la sesión externa (letra portadora).
     private(set) var trackId = ""
@@ -78,10 +84,38 @@ final class SpotifyWebDJController {
         return durationSec > 0 ? min(value, durationSec) : value
     }
 
+    /// Primer plano o no: en segundo plano el sondeo JS se estira a 20 s
+    /// (los eventos del SDK ya avisan de cada cambio de canción).
+    @ObservationIgnored private var isForeground = true
+    nonisolated(unsafe) private var foregroundObservers: [NSObjectProtocol] = []
+
     init(auth: SpotifyAuth, api: SpotifyAPIClient, player: Player) {
         self.auth = auth
         self.api = api
         self.player = player
+        #if os(iOS)
+        let center = NotificationCenter.default
+        foregroundObservers = [
+            center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.isForeground = false }
+            },
+            center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.isForeground = true
+                    if self.isActive { self.fetchState() }
+                }
+            },
+        ]
+        #endif
+    }
+
+    deinit {
+        #if os(iOS)
+        for token in foregroundObservers {
+            NotificationCenter.default.removeObserver(token)
+        }
+        #endif
     }
 
     // MARK: WebView
@@ -209,6 +243,8 @@ final class SpotifyWebDJController {
         stateTitle = ""
         stateArtist = ""
         isPaused = true
+        currentTrackLiked = nil
+        likedFetchInFlight = false
         trackId = ""
         fetchedAt = .distantPast
         palette.reset()
@@ -302,6 +338,38 @@ final class SpotifyWebDJController {
         }
     }
 
+    /// Me gusta de la canción del DJ (al cambiar de canción, con reverso optimista).
+    private func fetchLikedIfNeeded() {
+        guard isActive, !trackId.isEmpty, currentTrackLiked == nil, !likedFetchInFlight else { return }
+        likedFetchInFlight = true
+        let likedTrackId = trackId
+        let generation = startGeneration
+        Task { @MainActor in
+            do {
+                let liked = try await api.trackLiked(likedTrackId)
+                guard startGeneration == generation else { return }
+                likedFetchInFlight = false
+                if trackId == likedTrackId { currentTrackLiked = liked }
+            } catch {
+                if startGeneration == generation { likedFetchInFlight = false }
+            }
+        }
+    }
+
+    func setLikedFromUI(_ liked: Bool) {
+        guard isActive, !trackId.isEmpty else { return }
+        let tid = trackId
+        let generation = startGeneration
+        currentTrackLiked = liked
+        Task { @MainActor in
+            do {
+                try await api.setTrackLiked(tid, liked: liked)
+            } catch {
+                if trackId == tid, startGeneration == generation { currentTrackLiked = !liked }
+            }
+        }
+    }
+
     private func handle(_ command: ExternalPlaybackCommand) -> Bool {
         guard isActive || isStarting else { return false }
         // Arrancando (handler instalado, PUT en vuelo): se tragan los comandos.
@@ -355,7 +423,9 @@ final class SpotifyWebDJController {
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
                 self?.fetchState()
-                try? await Task.sleep(for: .seconds(4))
+                // En segundo plano (escuchando con la pantalla apagada) 20 s bastan:
+                // los cambios de canción llegan por eventos del SDK al instante.
+                try? await Task.sleep(for: .seconds(self?.isForeground == false ? 20 : 4))
                 guard let self, self.isActive else { break }
             }
         }
@@ -482,7 +552,7 @@ final class SpotifyWebDJController {
 
     private func applyState(_ data: [String: Any]) {
         guard isActive || isStarting else { return }
-        if let paused = data["paused"] as? Bool { isPaused = paused }
+        if let paused = data["paused"] as? Bool, paused != isPaused { isPaused = paused }
         if !isPaused { playbackFailures = 0 }
         let snapshotTrack = data["track"] as? [String: Any]
         // Snapshot sin pista (transicion/voz): no reanclar la interpolacion ni
@@ -492,10 +562,14 @@ final class SpotifyWebDJController {
         lastPositionMs = (data["position"] as? NSNumber)?.doubleValue ?? lastPositionMs
         var durationMs = (data["duration"] as? NSNumber)?.doubleValue ?? 0
         if let track = snapshotTrack {
-            if let id = track["id"] as? String, !id.isEmpty { trackId = id }
-            if let name = track["name"] as? String, !name.isEmpty { stateTitle = name }
+            if let id = track["id"] as? String, !id.isEmpty, id != trackId {
+                trackId = id
+                currentTrackLiked = nil
+                fetchLikedIfNeeded()
+            }
+            if let name = track["name"] as? String, !name.isEmpty, name != stateTitle { stateTitle = name }
             let artists = ((track["artists"] as? [String]) ?? []).joined(separator: ", ")
-            if !artists.isEmpty { stateArtist = artists }
+            if !artists.isEmpty, artists != stateArtist { stateArtist = artists }
             if let trackDuration = (track["duration_ms"] as? NSNumber)?.doubleValue, trackDuration > 0 {
                 durationMs = trackDuration
             }

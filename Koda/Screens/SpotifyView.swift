@@ -412,6 +412,8 @@ struct SpotifyPlaylistDetailView: View {
                     Text(message)
                 } else if let total = playlist.trackCount, total != tracks.count, !tracks.isEmpty {
                     Text("\(tracks.count) de \(total) canciones")
+                } else if devices.isEmpty && !tracks.isEmpty {
+                    Text("Sin dispositivos Spotify detectados: reproduce algo en un dispositivo y vuelve a abrir esta playlist.")
                 }
             }
 
@@ -562,6 +564,7 @@ struct SpotifyDJCard: View {
     @Environment(Player.self) private var player
     @State private var devices: [SpotifyDevice] = []
     @State private var note: String?
+    @State private var isLoadingDevices = true
 
     /// El iPhone con la app de Spotify abierta (alternativa con voz externa).
     private var voiceTarget: SpotifyDevice? {
@@ -596,7 +599,9 @@ struct SpotifyDJCard: View {
             }
             .buttonStyle(.plain)
             HStack(spacing: 14) {
-                if let target = voiceTarget {
+                if voiceTarget == nil && isLoadingDevices {
+                    ProgressView()
+                } else if let target = voiceTarget {
                     Button("En tu Spotify (\(target.name))") {
                         Task { await playOnDevice(target) }
                     }
@@ -617,6 +622,7 @@ struct SpotifyDJCard: View {
         .padding(.horizontal, 20)
         .task {
             devices = (try? await app.spotifyAPI.devices()) ?? []
+            isLoadingDevices = false
             dj?.preload()
         }
     }

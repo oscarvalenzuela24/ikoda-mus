@@ -36,8 +36,14 @@ struct DownloadIndicator: View {
                 .foregroundStyle(.tertiary)
                 .accessibilityLabel("Waiting to download")
         case .downloading(let progress):
-            DownloadProgressRing(progress: progress)
-                .frame(width: 13, height: 13)
+            HStack(spacing: 4) {
+                DownloadProgressRing(progress: progress)
+                    .frame(width: 13, height: 13)
+                Text(progress, format: .percent.precision(.fractionLength(0)))
+                    .font(.scaled(.caption2))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
         case .downloaded:
             Image(systemName: "arrow.down.circle.fill")
                 .font(.scaled(.footnote))

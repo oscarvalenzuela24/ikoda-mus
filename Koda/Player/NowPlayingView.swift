@@ -226,6 +226,23 @@ struct NowPlayingView: View {
                 }
             }
             Spacer()
+            if let dj {
+                Button { dj.stop() } label: {
+                    Image(systemName: "mic.slash")
+                        .font(.scaled(.title3).weight(.semibold))
+                        .frame(width: 44, height: 44)
+                }
+                .buttonStyle(TransportButtonStyle(diameter: 44))
+                .accessibilityLabel("Stop DJ")
+            } else if extActive, let ext = external {
+                Button { ext.stop() } label: {
+                    Image(systemName: "speaker.slash")
+                        .font(.scaled(.title3).weight(.semibold))
+                        .frame(width: 44, height: 44)
+                }
+                .buttonStyle(TransportButtonStyle(diameter: 44))
+                .accessibilityLabel("Stop")
+            }
             if let song = player.current, !remoteActive {
                 Menu {
                     SongMenuItems(song: song)
@@ -374,6 +391,11 @@ struct NowPlayingView: View {
                     SpotifyLikeButton(trackId: ext.trackId, isLiked: ext.currentTrackLiked ?? false,
                                       isKnown: ext.currentTrackLiked != nil) {
                         ext.setLikedFromUI(!(ext.currentTrackLiked ?? false))
+                    }
+                } else if let dj {
+                    SpotifyLikeButton(trackId: dj.trackId, isLiked: dj.currentTrackLiked ?? false,
+                                      isKnown: dj.currentTrackLiked != nil) {
+                        dj.setLikedFromUI(!(dj.currentTrackLiked ?? false))
                     }
                 }
             }

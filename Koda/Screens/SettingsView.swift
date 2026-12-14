@@ -128,10 +128,10 @@ struct SettingsView: View {
                         SettingLabel("Animated Art", systemImage: "sparkles.rectangle.stack.fill", tint: .pink)
                     }
                     Toggle(isOn: $settings.smartArtworkEnabled) {
-                        SettingLabel("Portadas Smart Crop", systemImage: "crop", tint: .orange)
+                        SettingLabel("Smart Crop Covers", systemImage: "crop", tint: .orange)
                     }
                     Toggle(isOn: $settings.tiltArtworkEnabled) {
-                        SettingLabel("Inclinación de la portada", systemImage: "gyroscope", tint: .indigo)
+                        SettingLabel("Cover Tilt", systemImage: "gyroscope", tint: .indigo)
                     }
                 } header: {
                     Text("Look and Feel")
