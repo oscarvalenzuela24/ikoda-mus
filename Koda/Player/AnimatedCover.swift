@@ -268,23 +268,27 @@ enum LockScreenAnimatedArt {
     static func artwork(for song: Song, app: AppModel) async -> [String: MPMediaItemAnimatedArtwork] {
         let setting = app.settings.animatedArt
         var out: [String: MPMediaItemAnimatedArtwork] = [:]
-        // Smart Crop (mus) primero en iPhone: genera desde la portada estatica,
-        // sin depender del ajuste de loops de Apple. Los loops de Apple solo
-        // rellenan las formas que falten, y solo con Animated Art encendido.
-        #if os(iOS)
-        if app.settings.smartArtworkEnabled, !song.isVideo, song.artwork != nil {
-            out = SmartCropFallback.lockArtwork(for: song)
-        }
-        #endif
-        if setting != .off, out[MPNowPlayingInfoProperty1x1AnimatedArtwork] == nil || out[MPNowPlayingInfoProperty3x4AnimatedArtwork] == nil,
+        // El arte YA HECHO de Apple (motionDetailSquare/Tall + poster, via el
+        // catalogo web en MotionArtworkCatalog) manda cuando Animated Art esta
+        // encendido: es vertical nativo pensado para la Lock Screen, sin recortar
+        // nada. Por defecto sigue apagado (decision anterior), asi que sin tocar
+        // el ajuste manda el Smart Crop generado, como hasta ahora.
+        if setting != .off,
            let covers = await app.motionArtwork.covers(for: song, allowsCellular: setting.allowsCellular) {
-            if out[MPNowPlayingInfoProperty1x1AnimatedArtwork] == nil {
-                out[MPNowPlayingInfoProperty1x1AnimatedArtwork] = make(covers, shape: .square, motion: app.motionArtwork, allowsCellular: setting.allowsCellular)
-            }
-            if out[MPNowPlayingInfoProperty3x4AnimatedArtwork] == nil, covers.masters[.tall] != nil {
+            out[MPNowPlayingInfoProperty1x1AnimatedArtwork] = make(covers, shape: .square, motion: app.motionArtwork, allowsCellular: setting.allowsCellular)
+            if covers.masters[.tall] != nil {
                 out[MPNowPlayingInfoProperty3x4AnimatedArtwork] = make(covers, shape: .tall, motion: app.motionArtwork, allowsCellular: setting.allowsCellular)
             }
         }
+        // Smart Crop (mus): rellena las formas que Apple no trae (la mayoria de
+        // albumes no tienen motion art) y es el primario con Animated Art apagado.
+        #if os(iOS)
+        if app.settings.smartArtworkEnabled, !song.isVideo, song.artwork != nil {
+            for (key, art) in SmartCropFallback.lockArtwork(for: song) where out[key] == nil {
+                out[key] = art
+            }
+        }
+        #endif
         return out
     }
 
