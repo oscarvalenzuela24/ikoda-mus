@@ -184,8 +184,9 @@ final class AppModel {
             // primero y persistida como fichero (antes solo URLCache evictable a
             // 600px, y Smart Crop pedia la variante 720: offline no habia portada).
             if let artwork = song.artwork {
+                // Sin warm a 600: image() ya sirve desde el fichero persistido al
+                // momento de necesitarlo (decodificarlo aqui era CPU/cache gratis).
                 _ = await ImagePipeline.shared.persist(artwork: artwork)
-                _ = await ImagePipeline.shared.image(artwork.url(pixels: 600), pixels: 600)
             }
             _ = await lyricsClient.lyrics(for: song, sources: settings.lyricsSources)
             // Y si el album trae Animated Art de Apple, su loop vertical y su

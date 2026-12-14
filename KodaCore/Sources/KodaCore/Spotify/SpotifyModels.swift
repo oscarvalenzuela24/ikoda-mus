@@ -1,8 +1,8 @@
 import Foundation
 
 /// A Spotify track as the catalogue layer sees it, before any YouTube resolution.
-/// Sigue el modelo de mus (misma cancion en Spotify y en YouTube): el id de
-/// Spotify es la identidad; el videoId se resuelve al reproducir aqui.
+/// Sigue el modelo de mus (misma canción en Spotify y en YouTube): el id de
+/// Spotify es la identidad; el videoId se resuelve al reproducir aquí.
 public struct SpotifyTrack: Identifiable, Hashable, Sendable {
     public var id: String
     public var title: String
@@ -125,7 +125,7 @@ extension SpotifyError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .notConnected:
-            return "Spotify no esta conectado. Conecta tu cuenta en la pestana Spotify."
+            return "Spotify no está conectado. Conecta tu cuenta en la pestana Spotify."
         case .missingClientId:
             return "Falta el Client ID de Spotify. Pegalo en la pestana Spotify."
         case .cancelled:
@@ -144,13 +144,13 @@ extension SpotifyError: LocalizedError {
                 return "Spotify denego esta operacion (HTTP 403)\(clean.isEmpty ? "" : ": \(clean)"). No es el token: suele ser la politica de la app en Spotify (modo desarrollador / usuario autorizado) o del endpoint."
             }
             if code == 404 {
-                return "Spotify no encontro eso (HTTP 404)\(clean.isEmpty ? "" : ": \(clean)")."
+                return "Spotify no encontró eso (HTTP 404)\(clean.isEmpty ? "" : ": \(clean)")."
             }
             return "Error de Spotify (HTTP \(code))" + (clean.isEmpty ? "" : ": \(clean)")
         case .noDevice:
             return "No hay ningun dispositivo de Spotify activo (Alexa/Connect). Abre uno primero."
         case .unresolved(let what):
-            return "No se encontro version en YouTube Music para \(what)."
+            return "No se encontró version en YouTube Music para \(what)."
         }
     }
 }

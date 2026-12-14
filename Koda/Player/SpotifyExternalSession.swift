@@ -3,13 +3,13 @@ import KodaCore
 import MediaPlayer
 import SwiftUI
 
-/// La sesion de Spotify cuando suena FUERA (Alexa/Echo por Connect, o la app
+/// La sesión de Spotify cuando suena FUERA (Alexa/Echo por Connect, o la app
 /// de Spotify), reflejada en el reproductor de Koda como en mus: misma puerta
 /// que el DJ web (`externalSessionOwnsNowPlaying` + `externalCommandHandler`
 /// del Player), pero alimentada por REST (`/me/player` cada 5 s, 10 s pausado;
 /// interpolacion entre sondeos). Es observadora: nunca arranca ni para la
 /// reproduccion externa por su cuenta salvo peticion expresa del usuario
-/// (transportes, "Detener", o ceder cuando Koda suena). Al sonar una cancion
+/// (transportes, "Detener", o ceder cuando Koda suena). Al sonar una canción
 /// de Koda, la detiene y pausa el dispositivo (AppModel.onSongStarted).
 /// El arbitro es AppModel: activar esto detiene el DJ web antes de reclamar.
 @MainActor
@@ -31,7 +31,7 @@ final class SpotifyExternalSessionController {
     private(set) var shuffleOn = false
     private(set) var repeatState = "off"
     private(set) var volumePercent: Int?
-    /// Me gusta de la cancion actual (nil = aun sin saber).
+    /// Me gusta de la canción actual (nil = aun sin saber).
     private(set) var currentTrackLiked: Bool?
     /// Cola del dispositivo, bajo demanda (solo cuando el panel la pide).
     private(set) var queueCurrentlyPlaying: SpotifyTrack?
@@ -54,7 +54,7 @@ final class SpotifyExternalSessionController {
     private var volumeGeneration = 0
     private var likedFetchInFlight = false
     private var queueWanted = false
-    /// Generacion de sesion: lo en vuelo de una sesion anterior no pisa la nueva.
+    /// Generacion de sesión: lo en vuelo de una sesión anterior no pisa la nueva.
     private var sessionGeneration = 0
     private var adoptionInFlight = false
     private var progressMs: Double = 0
@@ -81,7 +81,7 @@ final class SpotifyExternalSessionController {
 
     // MARK: Activacion
 
-    /// Empieza a reflejar la sesion de `deviceId` (ya sonando o recien enviada).
+    /// Empieza a reflejar la sesión de `deviceId` (ya sonando o recien enviada).
     func begin(deviceId: String, name: String = "") {
         webDJ?.stop()
         sessionGeneration += 1
@@ -95,13 +95,13 @@ final class SpotifyExternalSessionController {
         player.pause(from: "Spotify en dispositivo")
         isActive = true
         // Lock normal desde ya: publicar limpia cualquier animada local residual
-        // (Smart Crop de la cancion anterior) hasta que llegue el primer sondeo.
+        // (Smart Crop de la canción anterior) hasta que llegue el primer sondeo.
         publishNowPlaying()
         emptyPolls = 0
         startPolling()
     }
 
-    /// Ya mandando a este mismo aparato: refrescar sin resetear la sesion
+    /// Ya mandando a este mismo aparato: refrescar sin resetear la sesión
     /// (sin flicker de portada/cola/like y sin perder lo ya cargado).
     func adopt(deviceId: String, name: String = "") {
         if isActive && self.deviceId == deviceId {
@@ -134,7 +134,7 @@ final class SpotifyExternalSessionController {
         resetSessionState()
     }
 
-    /// Campos de sesion a cero (al parar y al empezar otra sobre la misma).
+    /// Campos de sesión a cero (al parar y al empezar otra sobre la misma).
     private func resetSessionState() {
         deviceId = ""
         deviceName = ""
@@ -166,7 +166,7 @@ final class SpotifyExternalSessionController {
     }
 
     /// Adopcion al volver a la app: si Spotify ya suena fuera, se refleja.
-    /// Nunca sobre una cancion local sonando, ni sobre el DJ web, ni su propio device.
+    /// Nunca sobre una canción local sonando, ni sobre el DJ web, ni su propio device.
     func refreshFromSystem() async {
         guard !isActive, !adoptionInFlight, webDJ?.isActive != true, webDJ?.isStarting != true,
               auth.isConnected, !player.wantsToPlay else { return }
@@ -174,7 +174,7 @@ final class SpotifyExternalSessionController {
         defer { adoptionInFlight = false }
         guard let state = try? await api.currentlyPlaying(), state.isPlaying,
               !state.deviceId.isEmpty, state.deviceName != "mus DJ" && state.deviceName != "Koda DJ" else { return }
-        // Revalidar tras la red: durante la espera pudo arrancar el DJ web o una cancion local.
+        // Revalidar tras la red: durante la espera pudo arrancar el DJ web o una canción local.
         guard !isActive, webDJ?.isActive != true, webDJ?.isStarting != true,
               auth.isConnected, !player.wantsToPlay else { return }
         begin(deviceId: state.deviceId, name: state.deviceName)
@@ -319,7 +319,7 @@ final class SpotifyExternalSessionController {
         _ = handle(.previous)
     }
 
-    /// Busqueda expresa (scrubber / botones ±): ancla optimista + REST.
+    /// Búsqueda expresa (scrubber / botones ±): ancla optimista + REST.
     func seek(toSeconds seconds: TimeInterval) {
         guard isActive else { return }
         progressMs = max(0, seconds) * 1000
@@ -406,7 +406,7 @@ final class SpotifyExternalSessionController {
         }
     }
 
-    /// Añade una cancion del catalogo al final de la cola del dispositivo.
+    /// Añade una canción del catálogo al final de la cola del dispositivo.
     @discardableResult
     func addToQueue(_ track: SpotifyTrack) async -> Bool {
         guard isActive, !deviceId.isEmpty else { return false }
@@ -444,7 +444,7 @@ final class SpotifyExternalSessionController {
                     await refreshQueue()
                     return
                 }
-                queueNote = "Spotify no deja saltar a un tema concreto de la cola: pulsa siguiente hasta llegar."
+                queueNote = "Spotify can't jump to a specific song in the queue: press Next until you reach it."
                 return
             }
             try await api.next(deviceId: target)
@@ -468,7 +468,7 @@ final class SpotifyExternalSessionController {
         if destination == 0 {
             Task { await playQueueItem(track) }
         } else {
-            queueNote = "La cola del dispositivo no se reordena arrastrando: arrastra una cancion hasta arriba para ponerla siguiente."
+            queueNote = "The device queue can't be reordered by dragging: drag a song to the top to play it next."
         }
     }
 
@@ -530,41 +530,50 @@ final class SpotifyExternalSessionController {
     }
 }
 
-/// Barra del accesorio inferior cuando suena fuera (sin cancion local activa).
+/// Barra del accesorio inferior cuando suena fuera (sin canción local activa).
 struct SpotifyExternalMiniBar: View {
     let controller: SpotifyExternalSessionController
+    @Environment(\.tabViewBottomAccessoryPlacement) private var placement
+
+    private var isInline: Bool { placement == .inline }
 
     var body: some View {
         HStack(spacing: 10) {
-            ArtworkView(artwork: controller.artwork, size: 44, cornerRadius: 6)
+            ArtworkView(artwork: controller.artwork, size: isInline ? 28 : 44, cornerRadius: isInline ? 8 : 6)
             VStack(alignment: .leading, spacing: 1) {
                 Text(controller.stateTitle.isEmpty ? "Spotify" : controller.stateTitle)
                     .font(.subheadline.weight(.semibold)).lineLimit(1)
-                Text(controller.deviceName.isEmpty ? controller.stateArtist : "\(controller.stateArtist) · \(controller.deviceName)")
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                if !isInline {
+                    Text(controller.deviceName.isEmpty ? controller.stateArtist : "\(controller.stateArtist) · \(controller.deviceName)")
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
             }
             Spacer()
-            Button {
-                controller.previousFromUI()
-            } label: {
-                Image(systemName: "backward.fill")
+            if !isInline {
+                Button {
+                    controller.previousFromUI()
+                } label: {
+                    Image(systemName: "backward.fill").frame(width: 44, height: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Previous")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Anterior")
             Button {
                 controller.toggleFromUI()
             } label: {
-                Image(systemName: controller.isPaused ? "play.fill" : "pause.fill")
+                Image(systemName: controller.isPaused ? "play.fill" : "pause.fill").frame(width: 44, height: 44)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(controller.isPaused ? "Reanudar" : "Pausar")
-            Button {
-                controller.nextFromUI()
-            } label: {
-                Image(systemName: "forward.fill")
+            .accessibilityLabel(controller.isPaused ? "Resume" : "Pause")
+            if !isInline {
+                Button {
+                    controller.nextFromUI()
+                } label: {
+                    Image(systemName: "forward.fill").frame(width: 44, height: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Next")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Siguiente")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)

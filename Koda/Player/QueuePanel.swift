@@ -99,7 +99,7 @@ struct QueuePanel: View {
                         ext.dragQueueItem(ext.queueTracks[first], toDestination: destination)
                     }
                     if ext.queueTracks.isEmpty && ext.queueCurrentlyPlaying == nil {
-                        Text("Sin cola en este dispositivo.")
+                        Text("Nothing in this device's queue.")
                             .foregroundStyle(Color.secondary)
                     }
                     if let note = ext.queueNote {
@@ -122,7 +122,7 @@ struct QueuePanel: View {
         .onDisappear { ext.setQueueWanted(false) }
     }
 
-    /// Cola del DJ web por REST (su dispositivo SDK): solo lectura. La sesion
+    /// Cola del DJ web por REST (su dispositivo SDK): solo lectura. La sesión
     /// la lleva Spotify y su API no deja mover, quitar ni saltar a un tema
     /// concreto de la cola: Anterior/Siguiente es como se navega el DJ.
     private func djQueue(_ dj: SpotifyWebDJController) -> some View {
@@ -152,7 +152,7 @@ struct QueuePanel: View {
                             .listRowSeparatorTint(Color.primary.opacity(0.15))
                     }
                     if djQueueCurrent == nil && djQueueTracks.isEmpty {
-                        Text("Sin cola a la vista todavia.")
+                        Text("No queue visible yet.")
                             .foregroundStyle(Color.secondary)
                     }
                     if let note = djQueueNote {
@@ -160,7 +160,7 @@ struct QueuePanel: View {
                             .font(.scaled(.footnote))
                             .foregroundStyle(Color.secondary)
                     }
-                    Text("La sesion del DJ la lleva Spotify: su cola no se puede mover, quitar ni saltar a un tema concreto desde aqui. Usa Anterior/Siguiente para moverte entre canciones.")
+                    Text("Spotify runs the DJ session: its queue can't be moved, removed or jumped to a specific song from here. Use Previous/Next to move around.")
                         .font(.scaled(.footnote))
                         .foregroundStyle(Color.secondary)
                 }
@@ -214,6 +214,10 @@ struct QueuePanel: View {
             .animation(.smooth(duration: 0.2), value: undo)
             List {
                 Section {
+                    if player.upcoming.isEmpty {
+                        Text("Nothing playing next. Songs you play will appear here.")
+                            .foregroundStyle(Color.secondary)
+                    }
                     ForEach(player.upcoming) { item in
                         QueueRow(song: item.song)
                             .contentShape(.rect)
@@ -330,7 +334,7 @@ struct QueuePanel: View {
             Label(title, systemImage: systemImage)
                 .labelStyle(.iconOnly)
                 .font(.scaled(.body).weight(.semibold))
-                .frame(maxWidth: .infinity, minHeight: 40)
+                .frame(maxWidth: .infinity, minHeight: 44)
                 .contentTransition(.symbolEffect(.replace))
         }
         .buttonStyle(PlayerToggleStyle(isOn: isOn, offFill: 0.12))

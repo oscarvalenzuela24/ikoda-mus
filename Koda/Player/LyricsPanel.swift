@@ -61,7 +61,7 @@ struct LyricsPanel: View {
         .frame(maxHeight: .infinity)
         .task(id: LyricsRequest(songId: effectiveSong?.id, sources: app.settings.lyricsSources)) {
             guard let song = effectiveSong else {
-                if external == nil { state = .loaded(nil) }
+                if external == nil && dj == nil { state = .loaded(nil) }
                 return
             }
             let wantedId = song.id

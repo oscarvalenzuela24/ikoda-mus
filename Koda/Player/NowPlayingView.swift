@@ -19,6 +19,10 @@ struct NowPlayingView: View {
     /// Inclinacion 3D de la portada (mus §81 / referencia Onda): servicio en
     /// hoja del arbol para que sus 20 Hz no reevalen todo el reproductor.
     @State private var coverTilt = CoverTiltService()
+    /// La inclinacion solo reacciona mientras se mantiene pulsado el album
+    /// (pedido en dispositivo: siempre activa molestaba). Al soltar, el servicio
+    /// vuelve solo a plano con su animacion de parada.
+    @State private var albumPressed = false
     @State private var showsSpotifyDevices = false
     /// Room for the cover and the lyrics or queue side by side: a Mac window, an iPad in landscape.
     @State private var isWide = false
@@ -44,7 +48,7 @@ struct NowPlayingView: View {
     /// La inclinacion solo vive en vertical, en el panel de la portada y sin
     /// Reduced Motion; el servicio ademas se para sin app activa (mus §81).
     private var tiltAllowed: Bool {
-        app.settings.tiltArtworkEnabled && !Platform.isMac && !isWide && panel == .artwork && !showsMotionArt && !reduceMotion && scenePhase == .active
+        app.settings.tiltArtworkEnabled && !Platform.isMac && !isWide && panel == .artwork && albumPressed && !showsMotionArt && !reduceMotion && scenePhase == .active
     }
 
     private func syncCoverTilt() {
@@ -86,6 +90,7 @@ struct NowPlayingView: View {
         .onAppear { syncCoverTilt() }
         .onDisappear { coverTilt.stop() }
         .onChange(of: panel) { _, _ in syncCoverTilt() }
+        .onChange(of: albumPressed) { _, _ in syncCoverTilt() }
         .onChange(of: isWide) { _, _ in syncCoverTilt() }
         .onChange(of: showsMotionArt) { _, _ in syncCoverTilt() }
         .onChange(of: reduceMotion) { _, _ in syncCoverTilt() }
@@ -254,7 +259,7 @@ struct NowPlayingView: View {
                     Section {
                         SleepTimerMenu()
                         Button(role: .destructive) { dj.stop() } label: {
-                            Label("Terminar DJ", systemImage: "mic.slash")
+                            Label("Stop DJ", systemImage: "mic.slash")
                         }
                     }
                 } label: {
@@ -313,6 +318,9 @@ struct NowPlayingView: View {
             .opacity(showsMotionArt && (isWide || panel == .artwork) ? 0 : 1)
             .animation(.smooth(duration: 0.6), value: showsMotionArt)
             .onTapGesture { if !big { setPanel(.artwork) } }
+            .simultaneousGesture(DragGesture(minimumDistance: 0)
+                .onChanged { _ in if !albumPressed { albumPressed = true } }
+                .onEnded { _ in albumPressed = false })
             .accessibilityHidden(true)
     }
 
@@ -401,8 +409,8 @@ struct NowPlayingView: View {
                     Image(systemName: "airplayaudio")
                         .font(.scaled(.body).weight(.semibold))
                 }
-                .accessibilityLabel("Escuchar en")
-                .frame(width: 52, height: 40)
+                .accessibilityLabel("Listen On")
+                .frame(width: 52, height: 44)
                 .frame(maxWidth: .infinity)
             } else {
                 AirPlayButton()
@@ -411,7 +419,7 @@ struct NowPlayingView: View {
                     // size of the symbols beside it.
                     .frame(width: CGFloat(20).scaled, height: CGFloat(20).scaled)
                     #endif
-                    .frame(width: 52, height: 40)
+                    .frame(width: 52, height: 44)
                     .frame(maxWidth: .infinity)
             }
             panelButton(.queue, systemImage: "list.bullet", activeImage: "list.bullet", label: "Queue")
@@ -430,7 +438,7 @@ struct NowPlayingView: View {
         } label: {
             Image(systemName: active ? activeImage : systemImage)
                 .font(.scaled(.body).weight(.semibold))
-                .frame(width: 52, height: 40)
+                .frame(width: 52, height: 44)
         }
         .buttonStyle(PlayerToggleStyle(isOn: active))
         .sensoryFeedback(.selection, trigger: active)
@@ -679,7 +687,7 @@ private struct SleepTimerPill: View {
                 Label(app.sleepTimer.label(at: context.date), systemImage: "moon.fill")
                     .font(.scaled(.footnote).weight(.semibold).monospacedDigit())
                     .padding(.horizontal, 12)
-                    .frame(height: 30)
+                    .frame(minHeight: 44)
             }
             .glassEffect(.regular.interactive(), in: .capsule)
         }

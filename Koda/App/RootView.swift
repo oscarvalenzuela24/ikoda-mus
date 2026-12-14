@@ -118,6 +118,7 @@ struct RootView: View {
                 SpotifyDJWebHost(controller: dj)
                     .opacity(0.01)
                     .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
         }
         .scrollEdgeEffectStyle(.soft, for: .all)

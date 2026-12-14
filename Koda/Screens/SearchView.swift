@@ -325,10 +325,30 @@ struct SearchResultsView: View {
     private func content(_ found: SearchResults) -> some View {
         switch model.filter {
         case .all: allResults(found)
-        case .songs: songList(found.songs + found.videos)
-        case .albums: grid(found.albums.map(MusicItem.album))
-        case .artists: artistList(found.artists)
-        case .playlists: grid(found.playlists.map(MusicItem.playlist))
+        case .songs:
+            if found.songs.isEmpty && found.videos.isEmpty {
+                ContentUnavailableView.search(text: model.submitted ?? "")
+            } else {
+                songList(found.songs + found.videos)
+            }
+        case .albums:
+            if found.albums.isEmpty {
+                ContentUnavailableView.search(text: model.submitted ?? "")
+            } else {
+                grid(found.albums.map(MusicItem.album))
+            }
+        case .artists:
+            if found.artists.isEmpty {
+                ContentUnavailableView.search(text: model.submitted ?? "")
+            } else {
+                artistList(found.artists)
+            }
+        case .playlists:
+            if found.playlists.isEmpty {
+                ContentUnavailableView.search(text: model.submitted ?? "")
+            } else {
+                grid(found.playlists.map(MusicItem.playlist))
+            }
         }
     }
 

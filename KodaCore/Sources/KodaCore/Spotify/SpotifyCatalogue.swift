@@ -1,9 +1,9 @@
 import Foundation
 
-/// El catalogo de Spotify en memoria, compartido por el Home y la pestana
+/// El catálogo de Spotify en memoria, compartido por el Home y la pestana
 /// Spotify: una sola carga (single-flight) con TTL, para que abrir el Home no
 /// repita las peticiones que ya hizo la pestana ni al reves. El Home lee de
-/// aqui directamente (sin estado propio), asi caben huecos reservados y el
+/// aquí directamente (sin estado propio), asi caben huecos reservados y el
 /// refresco (tirar del Home) actualiza todo con `refresh(force:)`.
 ///
 /// Cada endpoint carga por su cuenta: si Spotify deniega uno (403 de politica
@@ -29,7 +29,7 @@ public final class SpotifyCatalogue {
     /// otra vez a las primeras 200 hasta que se fuerza o se invalida.
     @ObservationIgnored private var likedIsFull = false
 
-    /// Lo fresco que se considera un catalogo ya cargado (5 min).
+    /// Lo fresco que se considera un catálogo ya cargado (5 min).
     public static let ttl: TimeInterval = 300
 
     public init(api: SpotifyAPIClient) {

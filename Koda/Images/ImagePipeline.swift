@@ -65,14 +65,12 @@ actor ImagePipeline {
     func image(_ url: URL, pixels: Int) async -> PlatformImage? {
         let key = Self.key(url, pixels)
         if let hit = memory.object(forKey: key as NSString) { return hit }
-        // Portada persistida de una cancion descargada: primero el fichero local
-        // (sirve cualquier variante/tamano, tambien sin red). Las demas, a red.
-        if let local = Self.localImage(for: url, pixels: pixels) {
-            memory.setObject(local, forKey: key as NSString, cost: Self.cost(local))
-            return local
-        }
         if let running = inFlight[key] { return await running.value }
-        let task = Task<PlatformImage?, Never> {
+        // Leer+decodificar fuera del actor: la portada persistida se sirve primero
+        // (cualquier variante, sin red) y el decode no serializa los demas loads.
+        let session = self.session
+        let task = Task.detached(priority: .utility) {
+            if let local = Self.localImage(for: url, pixels: pixels) { return local }
             guard let (data, response) = try? await session.data(from: url),
                   (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
             return Self.downsample(data, pixels: pixels)

@@ -78,7 +78,7 @@ struct Scrubber: View {
                                 dragStart = nil
                             })
                 }
-                .frame(height: 24)
+                .frame(height: 44)
                 .animation(.spring(response: 0.3, dampingFraction: 0.75), value: dragFraction == nil)
 
                 HStack {
@@ -168,7 +168,7 @@ struct VolumeSlider: View {
                             dragStart = nil
                         })
             }
-            .frame(height: 24)
+            .frame(height: 44)
             .animation(.smooth, value: dragging)
             Image(systemName: "speaker.wave.3.fill")
                 .font(.scaled(.caption))

@@ -6,16 +6,16 @@ import WebKit
 
 /// El DJ de Spotify SONANDO LOCAL con voz, como en mus: una WKWebView oculta
 /// dedicada solo al DJ corre el Web Playback SDK (que ES un dispositivo
-/// Spotify Connect), y la sesion —musica y voz— la sirve el propio Spotify.
+/// Spotify Connect), y la sesión —musica y voz— la sirve el propio Spotify.
 /// Nada de esto toca el audio de Koda: al arrancar se pausa el AVPlayer, el
 /// Player cede el Lock Screen (`externalSessionOwnsNowPlaying`) y los comandos
-/// del sistema se ofrecen aqui primero (`externalCommandHandler`); el
+/// del sistema se ofrecen aquí primero (`externalCommandHandler`); el
 /// transporte va por REST como en mus (pause/next/prev/seek al dispositivo
 /// SDK), con `resume()` del SDK solo como compañero de la activacion.
 ///
 /// Trasplantado de la maquinaria probada de mus acotado al DJ: callback del
 /// SDK registrado antes de cargar el script, elemento de audio silencioso en
-/// bucle (sesion WebKit admitida), activacion de elemento ESPERADA antes del
+/// bucle (sesión WebKit admitida), activacion de elemento ESPERADA antes del
 /// PUT de play (sin eso iOS bloquea el audio en silencio), PUT con un reintento
 /// ante 403/404, token repuesto por puente en cada llamada del SDK, estado por
 /// eventos + sondeo escaso, y escalera de errores de segmento (activar ->
@@ -30,19 +30,19 @@ final class SpotifyWebDJController {
     private(set) var stateArtist = ""
     private(set) var isPaused = true
     var lastError: String?
-    /// Id de Spotify de la cancion del momento (nil/vacio hasta el primer estado):
-    /// alimenta la misma superficie que la sesion externa (letra portadora).
+    /// Id de Spotify de la canción del momento (nil/vacio hasta el primer estado):
+    /// alimenta la misma superficie que la sesión externa (letra portadora).
     private(set) var trackId = ""
     /// Paleta de la portada del DJ, para que el reproductor se pinte con ella
-    /// como manda la sesion externa.
+    /// como manda la sesión externa.
     let palette = PaletteModel()
 
     private let auth: SpotifyAuth
     private let api: SpotifyAPIClient
     private let player: Player
 
-    /// Referencia debil a la sesion externa REST (la pone AppModel): al
-    /// arrancar aqui, aquella se detiene primero (una sola duena del Lock).
+    /// Referencia debil a la sesión externa REST (la pone AppModel): al
+    /// arrancar aquí, aquella se detiene primero (una sola duena del Lock).
     weak var externalSession: SpotifyExternalSessionController?
 
     /// Generacion del arranque: parar invalida lo que este en vuelo.
@@ -70,7 +70,7 @@ final class SpotifyWebDJController {
     var albumTitle: String? { lastAlbumName }
     var durationSec: Double { lastDurationMs / 1000 }
 
-    /// Posicion interpolada entre sondeos (espejo de la sesion externa).
+    /// Posicion interpolada entre sondeos (espejo de la sesión externa).
     func position(at date: Date = Date()) -> TimeInterval {
         let base = lastPositionMs / 1000
         let advanced = isPaused ? 0 : date.timeIntervalSince(fetchedAt)
@@ -122,7 +122,7 @@ final class SpotifyWebDJController {
 
     // MARK: Arranque y parada
 
-    /// Arranca la sesion DJ en el dispositivo SDK local (con voz). Secuencia
+    /// Arranca la sesión DJ en el dispositivo SDK local (con voz). Secuencia
     /// de mus: esperar dispositivo -> activar elemento (esperado) -> ceder el
     /// Lock Screen y pausar Koda -> PUT del contexto DJ (un reintento).
     func start() async {
@@ -135,7 +135,7 @@ final class SpotifyWebDJController {
         tokenForceRefresh = false
         let wasPlayingLocal = player.wantsToPlay
         // La externa se para mas abajo, justo antes de reclamar el Lock Screen:
-        // si el arranque falla aqui (token/ready), Alexa no se queda pausada en silencio.
+        // si el arranque falla aquí (token/ready), Alexa no se queda pausada en silencio.
         _ = webViewOrCreate()
         do {
             _ = try await auth.accessToken()
@@ -164,7 +164,7 @@ final class SpotifyWebDJController {
                 }
             }
             guard startGeneration == generation else {
-                // Parado a mitad de camino (otra sesion mando): lo ya arrancado se pausa.
+                // Parado a mitad de camino (otra sesión mando): lo ya arrancado se pausa.
                 let startedDeviceId = deviceId
                 Task { try? await api.pause(deviceId: startedDeviceId) }
                 return
@@ -183,7 +183,7 @@ final class SpotifyWebDJController {
         }
     }
 
-    /// Para la sesion: pausa SDK + REST, y el Lock Screen vuelve a Koda.
+    /// Para la sesión: pausa SDK + REST, y el Lock Screen vuelve a Koda.
     func stop() {
         startGeneration += 1
         guard isActive || isStarting else { return }
@@ -268,7 +268,7 @@ final class SpotifyWebDJController {
         _ = handle(.toggle)
     }
 
-    // Espejo de la sesion externa: el reproductor en modo musica manda sobre
+    // Espejo de la sesión externa: el reproductor en modo musica manda sobre
     // el DJ con las mismas llamadas que manda sobre Alexa/app.
     func nextFromUI() {
         _ = handle(.next)
@@ -286,7 +286,7 @@ final class SpotifyWebDJController {
         _ = handle(.play)
     }
 
-    /// Busqueda expresa (scrubber / botones ±): ancla optimista + REST al SDK.
+    /// Búsqueda expresa (scrubber / botones ±): ancla optimista + REST al SDK.
     func seek(toSeconds seconds: TimeInterval) {
         guard isActive else { return }
         let clamped = durationSec > 0 ? min(max(0, seconds), durationSec) : max(0, seconds)
@@ -325,7 +325,7 @@ final class SpotifyWebDJController {
         case .seek(let time):
             seek(toSeconds: time)
         case .shuffle, .repeatMode:
-            break // Sin sentido en una sesion DJ: se traga el comando.
+            break // Sin sentido en una sesión DJ: se traga el comando.
         }
         return true
     }
@@ -487,7 +487,7 @@ final class SpotifyWebDJController {
         let snapshotTrack = data["track"] as? [String: Any]
         // Snapshot sin pista (transicion/voz): no reanclar la interpolacion ni
         // pisar titulo/artista con el fallback generico (la letra quedaba con la
-        // cancion anterior para siempre si esto se repetia).
+        // canción anterior para siempre si esto se repetia).
         if snapshotTrack != nil || data["paused"] != nil { fetchedAt = Date() }
         lastPositionMs = (data["position"] as? NSNumber)?.doubleValue ?? lastPositionMs
         var durationMs = (data["duration"] as? NSNumber)?.doubleValue ?? 0
@@ -658,9 +658,12 @@ private final class DJBridge: NSObject, WKScriptMessageHandler {
     }
 }
 
-/// Mini-barra del accesorio inferior cuando el DJ web suena sin cancion de Koda en cola.
+/// Mini-barra del accesorio inferior cuando el DJ web suena sin canción de Koda en cola.
 struct SpotifyDJMiniBar: View {
     let controller: SpotifyWebDJController
+    @Environment(\.tabViewBottomAccessoryPlacement) private var placement
+
+    private var isInline: Bool { placement == .inline }
 
     var body: some View {
         HStack(spacing: 10) {
@@ -668,17 +671,37 @@ struct SpotifyDJMiniBar: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(controller.stateTitle.isEmpty ? "DJ de Spotify" : controller.stateTitle)
                     .font(.subheadline.weight(.semibold)).lineLimit(1)
-                Text(controller.stateArtist.isEmpty ? "Spotify DJ" : controller.stateArtist)
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                if !isInline {
+                    Text(controller.stateArtist.isEmpty ? "Spotify DJ" : controller.stateArtist)
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
             }
             Spacer()
+            if !isInline {
+                Button {
+                    controller.previousFromUI()
+                } label: {
+                    Image(systemName: "backward.fill").frame(width: 44, height: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Previous")
+            }
             Button {
                 controller.toggleFromUI()
             } label: {
-                Image(systemName: controller.isPaused ? "play.fill" : "pause.fill")
+                Image(systemName: controller.isPaused ? "play.fill" : "pause.fill").frame(width: 44, height: 44)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(controller.isPaused ? "Reanudar DJ" : "Pausar DJ")
+            .accessibilityLabel(controller.isPaused ? "Resume DJ" : "Pause DJ")
+            if !isInline {
+                Button {
+                    controller.nextFromUI()
+                } label: {
+                    Image(systemName: "forward.fill").frame(width: 44, height: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Next")
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)

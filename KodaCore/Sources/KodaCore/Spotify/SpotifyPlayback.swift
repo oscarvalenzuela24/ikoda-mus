@@ -1,12 +1,12 @@
 import Foundation
 
-/// Puente entre el catalogo de Spotify y el motor de audio de Koda: una
+/// Puente entre el catálogo de Spotify y el motor de audio de Koda: una
 /// `SpotifyTrack` suena resolviendo su version en YouTube Music (busqueda +
 /// puntuacion positiva por titulo/artista/duracion), igual que en mus. La
-/// primera cancion que resuelve empieza al momento; el resto se resuelve por
+/// primera canción que resuelve empieza al momento; el resto se resuelve por
 /// trozos en segundo plano y se anade a la cola, con dos guardas: la orden
 /// debe seguir siendo la vigente (generacion) y la cola debe seguir siendo
-/// la nuestra (contiene la cancion sembrada o las ya anadidas). Mientras
+/// la nuestra (contiene la canción sembrada o las ya anadidas). Mientras
 /// tanto `Player.queueReserved` impide que el autoplay meta radio en medio.
 @MainActor
 @Observable
@@ -14,11 +14,11 @@ public final class SpotifyPlayback {
     public let api: SpotifyAPIClient
     public let music: YouTubeMusic
 
-    /// trackId de Spotify -> cancion ya resuelta: no se busca dos veces.
+    /// trackId de Spotify -> canción ya resuelta: no se busca dos veces.
     @ObservationIgnored private var cache: [String: Song] = [:]
-    /// Ultimo error de busqueda (distingue "sin version" de "YouTube no respondia").
+    /// Ultimo error de busqueda (distingue "sin versión" de "YouTube no respondia").
     public private(set) var lastResolveError: String?
-    /// Indice inverso cancion->track (antes: barrido+sort de toda la cache por llamada).
+    /// Indice inverso canción->track (antes: barrido+sort de toda la cache por llamada).
     @ObservationIgnored private var reverseCache: [String: String] = [:]
     /// Cortocircuito por lote: tras un 429/botCheck persistente no se sigue
     /// machacando YouTube con el resto de la ventana (hasta 60 pistas x 6
@@ -94,7 +94,7 @@ public final class SpotifyPlayback {
     }
 
     /// Una busqueda con UN reintento corto si LANZA (red/429): un fallo
-    /// transitorio no debe leerse como "sin version en YouTube" (era el bug
+    /// transitorio no debe leerse como "sin versión en YouTube" (era el bug
     /// de la rafaga concurrente: todo nil silencioso). Vacio no reintenta.
     private func searchWithRetry(_ query: String, filter: SearchFilter) async -> (results: SearchResults?, error: String?, failure: MusicError?) {
         do {
@@ -116,15 +116,15 @@ public final class SpotifyPlayback {
     }
 
     /// Texto corto para `lastResolveError`: que el usuario (y el diagnostico)
-    /// distinga "sin version" de "YouTube no respondia en ese momento".
+    /// distinga "sin versión" de "YouTube no respondia en ese momento".
     private static func describeSearchError(_ error: Error) -> String {
         guard let musicError = error as? MusicError else { return String(describing: error) }
         switch musicError {
-        case .network: return "sin conexion con YouTube Music"
+        case .network: return "sin conexión con YouTube Music"
         case .rateLimited: return "YouTube limito las busquedas (429)"
         case .badResponse(let code): return "YouTube respondio \(code)"
         case .botCheck: return "YouTube pidio esperar (bot check)"
-        case .signedOut: return "la sesion de YouTube caduco"
+        case .signedOut: return "la sesión de YouTube caduco"
         case .unplayable(let reason): return reason ?? "contenido no reproducible"
         }
     }
@@ -133,7 +133,7 @@ public final class SpotifyPlayback {
     /// (solo el camino de descargas): el orden se conserva por indice y la
     /// cache se guarda en el actor. La ruta de reproduccion sigue secuencial.
     /// Concurrencia baja a proposito (2) con escalonado suave: con 4 en vuelo
-    /// YouTube respondia 429 y cada fallo se leia como "sin version" (bug
+    /// YouTube respondia 429 y cada fallo se leia como "sin versión" (bug
     /// reportado en dispositivo en la IPA que trajo la descarga completa).
     public func resolveQueueConcurrent(_ tracks: [SpotifyTrack], concurrency: Int = 2) async -> [Song] {
         rateLimitAbort = false
@@ -207,13 +207,13 @@ public final class SpotifyPlayback {
         return out
     }
 
-    /// El id de Spotify de una cancion ya resuelta (para enviarla a un dispositivo).
+    /// El id de Spotify de una canción ya resuelta (para enviarla a un dispositivo).
     public func spotifyTrackID(for song: Song?) -> String? {
         guard let song else { return nil }
         return reverseCache[song.id]
     }
 
-    /// Reproduce pistas del catalogo aqui, desde `startIndex`: suena la primera
+    /// Reproduce pistas del catálogo aquí, desde `startIndex`: suena la primera
     /// que resuelve y el resto se encola por trozos cuando va resolviendo.
     @discardableResult
     public func playTracks(_ tracks: [SpotifyTrack], player: Player, startIndex: Int = 0, shuffled: Bool = false) async -> Bool {
@@ -233,13 +233,13 @@ public final class SpotifyPlayback {
 
     // MARK: DJ de Spotify
 
-    /// Las pistas de la sesion del DJ oficial.
+    /// Las pistas de la sesión del DJ oficial.
     public func djTracks() async throws -> [SpotifyTrack] {
         // Solo se usan las primeras 60: con una pagina basta.
         try await api.playlistTracks(id: Self.djPlaylistId, maxPages: 1)
     }
 
-    /// DJ aqui: la sesion oficial suena en el motor de Koda; empieza con la
+    /// DJ aquí: la sesión oficial suena en el motor de Koda; empieza con la
     /// primera pista que resuelve y encola el resto en segundo plano.
     @discardableResult
     public func playDJ(player: Player, shuffled: Bool = false) async throws {
@@ -250,8 +250,8 @@ public final class SpotifyPlayback {
             tracks = try await djTracks()
         } catch let error as SpotifyError {
             // La playlist oficial del DJ puede venir restringida por la app
-            // (403 de politica): la sesion aqui se arma desde Me gusta, que
-            // sigue siendo catalogo de Spotify resuelto en local.
+            // (403 de politica): la sesión aquí se arma desde Me gusta, que
+            // sigue siendo catálogo de Spotify resuelto en local.
             if case .http(let code, _) = error, code == 403 || code == 404 {
                 // Si Me gusta tambien falla, su error es el que se enseña:
                 // es la causa vigente, no la playlist del DJ.
@@ -262,13 +262,13 @@ public final class SpotifyPlayback {
                 throw error
             }
         }
-        guard !tracks.isEmpty else { throw SpotifyError.unresolved("la sesion del DJ (vacia)") }
+        guard !tracks.isEmpty else { throw SpotifyError.unresolved("la sesión del DJ (vacia)") }
         var window = Array(tracks.prefix(60))
         if shuffled { window.shuffle() }
         guard let (firstIndex, first) = await firstResolved(window, generation: generation) else {
             if playGeneration != generation { throw SpotifyError.cancelled }
             let detail = lastResolveError.map { " (\($0))" } ?? ""
-            throw SpotifyError.unresolved("la sesion del DJ en YouTube Music\(detail)")
+            throw SpotifyError.unresolved("la sesión del DJ en YouTube Music\(detail)")
         }
         guard playGeneration == generation else { throw SpotifyError.cancelled }
         player.play([first])
@@ -278,7 +278,7 @@ public final class SpotifyPlayback {
     }
 
     /// DJ en un dispositivo del ecosistema (Alexa/Connect): manda el
-    /// context_uri oficial; la sesion la lleva Spotify, sin pasar por aqui.
+    /// context_uri oficial; la sesión la lleva Spotify, sin pasar por aquí.
     /// La voz del DJ solo existe en la reproduccion del propio Spotify: en
     /// los dispositivos de la app de Spotify suena completa; en altavoces
     /// Connect depende del cliente del aparato. Aqui en Koda (YouTube) la
@@ -305,7 +305,7 @@ public final class SpotifyPlayback {
 
     /// Resuelve el resto por trozos de 8 y los anade a la cola a medida que
     /// llegan. En cada paso exige: generacion vigente y cola nuestra (la
-    /// cancion actual o las siguientes son la sembrada o ya anadidas). Al
+    /// canción actual o las siguientes son la sembrada o ya anadidas). Al
     /// terminar (o al abortar por ajeno) libera la reserva de cola.
     private func enqueueResolvedInBackground(_ rest: [SpotifyTrack], player: Player, generation: Int, firstSongID: String) {
         guard !rest.isEmpty else {

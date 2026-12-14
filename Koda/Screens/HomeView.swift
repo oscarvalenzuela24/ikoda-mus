@@ -702,7 +702,7 @@ private struct MixBackground: View {
     let isAnimating: Bool
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 20, paused: !isAnimating)) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 12, paused: !isAnimating)) { context in
             let t = context.date.timeIntervalSinceReferenceDate
             let a = Float(sin(t * 0.3)) * 0.1, b = Float(cos(t * 0.23)) * 0.1
             MeshGradient(width: 3, height: 3, points: [

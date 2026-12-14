@@ -1,10 +1,10 @@
 import KodaCore
 import SwiftUI
 
-/// El catalogo de Spotify dentro de Koda (lo bueno de mus): cuenta, dispositivos
+/// El catálogo de Spotify dentro de Koda (lo bueno de mus): cuenta, dispositivos
 /// del ecosistema (Connect/Alexa), el DJ de Spotify y las playlists propias.
 /// El audio suena por el motor de YouTube de Koda; en un dispositivo externo
-/// manda directamente la Web API de Spotify. El Home lee el mismo catalogo
+/// manda directamente la Web API de Spotify. El Home lee el mismo catálogo
 /// compartido (SpotifyCatalogue en AppModel): playlists, Me gusta y reciente
 /// viven alli junto al resto de Koda, no solo en esta pestana.
 struct SpotifyView: View {
@@ -24,13 +24,13 @@ struct SpotifyView: View {
 
     var body: some View {
         List {
+            if let message {
+                Section { Text(message).font(.footnote).foregroundStyle(.secondary) }
+            }
             if auth.isConnected {
                 connectedSections
             } else {
                 connectSection
-            }
-            if let message {
-                Section { Text(message).font(.footnote).foregroundStyle(.secondary) }
             }
         }
         .navigationTitle("Spotify")
@@ -65,7 +65,7 @@ struct SpotifyView: View {
         } header: {
             Text("Tu cuenta")
         } footer: {
-            Text("Crea una app en developer.spotify.com con el redirect \(SpotifyAuth.redirectURI) y pega aqui su Client ID. El token se guarda en el Keychain de este iPhone; nada tuyo sale a ningun servidor.")
+            Text("Crea una app en developer.spotify.com con el redirect \(SpotifyAuth.redirectURI) y pega aquí su Client ID. El token se guarda en el Keychain de este iPhone; nada tuyo sale a ningun servidor.")
         }
     }
 
@@ -97,7 +97,7 @@ struct SpotifyView: View {
             } header: {
                 Text("Falta el Client ID")
             } footer: {
-                Text("Pega el mismo Client ID de la app con la que conectaste: el proximo refresco lo guardara junto a tu sesion y dejara de fallar.")
+                Text("Pega el mismo Client ID de la app con la que conectaste: el proximo refresco lo guardara junto a tu sesión y dejara de fallar.")
             }
         }
 
@@ -105,12 +105,12 @@ struct SpotifyView: View {
             Button {
                 Task { await playWebDJ() }
             } label: {
-                Label(app.spotifyDJ?.isActive == true ? "Detener DJ de aqui" : "DJ con voz aqui", systemImage: "mic.circle.fill")
+                Label(app.spotifyDJ?.isActive == true ? "Detener DJ de aquí" : "DJ con voz aquí", systemImage: "mic.circle.fill")
             }
             Button {
                 Task { await playDJHere() }
             } label: {
-                Label("DJ aqui (sin voz)", systemImage: "mic.circle.fill")
+                Label("DJ aquí (sin voz)", systemImage: "mic.circle.fill")
             }
             ForEach(devices) { device in
                 Button {
@@ -122,7 +122,7 @@ struct SpotifyView: View {
         } header: {
             Text("DJ")
         } footer: {
-            Text(isLoading ? "Trabajando…" : "La sesion oficial del DJ de Spotify, sonando en el motor de mus o en el dispositivo elegido.")
+            Text(isLoading ? "Trabajando…" : "La sesión oficial del DJ de Spotify, sonando en el motor de mus o en el dispositivo elegido.")
         }
 
         Section {
@@ -137,7 +137,7 @@ struct SpotifyView: View {
                         Image(systemName: device.type == "Speaker" ? "speaker.wave.2" : "iphone")
                         Text(device.name)
                         Spacer()
-                        if device.isActive { Text("Sonando aqui").font(.caption).foregroundStyle(.secondary) }
+                        if device.isActive { Text("Sonando aquí").font(.caption).foregroundStyle(.secondary) }
                         if device.isActive == false { Text("Tocar ahi").font(.caption).foregroundStyle(.tint) }
                     }
                 }
@@ -163,10 +163,10 @@ struct SpotifyView: View {
                 }
             }
             if catalogue.playlists.isEmpty {
-                Text(catalogue.isLoaded ? "Sin playlists" : "Cargando tu catalogo…").foregroundStyle(.secondary)
+                Text(catalogue.isLoaded ? "Sin playlists" : "Cargando tu catálogo…").foregroundStyle(.secondary)
             }
         } header: {
-            Text("Tu catalogo")
+            Text("Tu catálogo")
         }
 
         Section {
@@ -187,13 +187,13 @@ struct SpotifyView: View {
                 .contextMenu {
                     if app.spotifyExternal?.isActive == true, let ext = app.spotifyExternal {
                         Button("A\u{00f1}adir a la cola del dispositivo", systemImage: "text.badge.plus") {
-                            Task { _ = await ext.addToQueue(track) }
+                            Task { message = await ext.addToQueue(track) ? "Añadida a la cola de \(ext.deviceName.isEmpty ? "Spotify" : ext.deviceName)." : "No se pudo añadir a la cola." }
                         }
                     }
                 }
             }
         } header: {
-            Text("Busqueda")
+            Text("Búsqueda")
         }
     }
 
@@ -232,7 +232,7 @@ struct SpotifyView: View {
         message = "Resolviendo…"
         do {
             let ok = try await app.playSpotifyTracks([track])
-            message = ok ? nil : "Sin version en YouTube para «\(track.title)»." + (app.spotifyPlayback.lastResolveError.map { " (\($0))" } ?? "")
+            message = ok ? nil : "Sin versión en YouTube para «\(track.title)»." + (app.spotifyPlayback.lastResolveError.map { " (\($0))" } ?? "")
         } catch {
             message = error.localizedDescription
         }
@@ -240,7 +240,7 @@ struct SpotifyView: View {
 
     private func playWebDJ() async {
         guard let dj = app.spotifyDJ else {
-            message = "El DJ con voz aqui es solo en iPhone."
+            message = "El DJ con voz aquí es solo en iPhone."
             return
         }
         if dj.isActive {
@@ -254,7 +254,7 @@ struct SpotifyView: View {
     }
 
     private func playDJHere() async {
-        message = "Arrancando la sesion del DJ…"
+        message = "Arrancando la sesión del DJ…"
         do {
             try await playback.playDJ(player: player)
             message = "DJ de Spotify sonando."
@@ -275,7 +275,7 @@ struct SpotifyView: View {
     private func transferOrTrack(_ device: SpotifyDevice) async {
         do {
             try await app.transferToDevice(deviceId: device.id, name: device.name)
-            message = device.isActive ? "La sesion sigue en \(device.name)." : "Pasado a \(device.name)."
+            message = device.isActive ? "La sesión sigue en \(device.name)." : "Pasado a \(device.name)."
             await load()
         } catch {
             message = error.localizedDescription
@@ -309,7 +309,7 @@ private struct SpotifyTrackRow: View {
     }
 }
 
-/// Lista de pistas del catalogo (Me gusta): tocar una la reproduce aqui
+/// Lista de pistas del catálogo (Me gusta): tocar una la reproduce aquí
 /// resolviendo su cola en YouTube Music.
 struct SpotifyTrackListView: View {
     let title: String
@@ -323,13 +323,16 @@ struct SpotifyTrackListView: View {
 
     var body: some View {
         List {
+            if let message {
+                Text(message).font(.footnote).foregroundStyle(.secondary)
+            }
             ForEach(Array(effectiveTracks.enumerated()), id: \.offset) { index, track in
                 Button {
                     Task {
                         message = "Resolviendo…"
                         do {
                             let ok = try await app.playSpotifyTracks(effectiveTracks, startIndex: index)
-                            message = ok ? nil : "Sin version en YouTube para esa cancion." + (app.spotifyPlayback.lastResolveError.map { " (\($0))" } ?? "")
+                            message = ok ? nil : "Sin versión en YouTube para esa canción." + (app.spotifyPlayback.lastResolveError.map { " (\($0))" } ?? "")
                         } catch {
                             message = error.localizedDescription
                         }
@@ -344,23 +347,20 @@ struct SpotifyTrackListView: View {
                             Task { _ = try? await app.playSpotifyTracks(effectiveTracks, startIndex: index) }
                         }
                         Button("A\u{00f1}adir a la cola del dispositivo", systemImage: "text.badge.plus") {
-                            Task { _ = await ext.addToQueue(track) }
+                            Task { message = await ext.addToQueue(track) ? "Añadida a la cola de \(ext.deviceName.isEmpty ? "Spotify" : ext.deviceName)." : "No se pudo añadir a la cola." }
                         }
                     }
                 }
             }
             if effectiveTracks.isEmpty {
-                Text("Nada por aqui todavia.").foregroundStyle(.secondary)
-            }
-            if let message {
-                Text(message).font(.footnote).foregroundStyle(.secondary)
+                Text("Nada por aquí todavía.").foregroundStyle(.secondary)
             }
         }
         .navigationTitle(title)
         .task { await loadFull() }
     }
 
-    /// La lista entera (el catalogo solo trae las primeras 200): al abrir se
+    /// La lista entera (el catálogo solo trae las primeras 200): al abrir se
     /// trae completa y se comparte con la estanteria del Home.
     private func loadFull() async {
         guard app.spotifyAuth.isConnected else { return }
@@ -371,7 +371,7 @@ struct SpotifyTrackListView: View {
     }
 }
 
-/// Detalle de una playlist de Spotify: reproducir aqui (resuelto), en un
+/// Detalle de una playlist de Spotify: reproducir aquí (resuelto), en un
 /// dispositivo del ecosistema, o descargar el grupo entero para offline.
 struct SpotifyPlaylistDetailView: View {
     let playlist: SpotifyPlaylist
@@ -389,13 +389,13 @@ struct SpotifyPlaylistDetailView: View {
                 Button {
                     Task { await playHere(from: 0) }
                 } label: {
-                    Label("Reproducir aqui", systemImage: "play.circle.fill")
+                    Label("Reproducir aquí", systemImage: "play.circle.fill")
                 }
                 .disabled(tracks.isEmpty || isWorking)
                 Button {
                     Task { await downloadAll() }
                 } label: {
-                    Label("Descargar para escuchar sin conexion", systemImage: "arrow.down.circle")
+                    Label("Descargar para escuchar sin conexión", systemImage: "arrow.down.circle")
                 }
                 .disabled(tracks.isEmpty || isWorking)
                 ForEach(devices) { device in
@@ -427,7 +427,7 @@ struct SpotifyPlaylistDetailView: View {
                     .contextMenu {
                         if app.spotifyExternal?.isActive == true, let ext = app.spotifyExternal {
                             Button("A\u{00f1}adir a la cola del dispositivo", systemImage: "text.badge.plus") {
-                                Task { _ = await ext.addToQueue(track) }
+                                Task { message = await ext.addToQueue(track) ? "Añadida a la cola de \(ext.deviceName.isEmpty ? "Spotify" : ext.deviceName)." : "No se pudo añadir a la cola." }
                             }
                         }
                     }
@@ -463,7 +463,7 @@ struct SpotifyPlaylistDetailView: View {
         message = "Resolviendo…"
         do {
             let ok = try await app.playSpotifyTracks(tracks, startIndex: index, contextUri: playlist.uri)
-            message = ok ? nil : "Sin versiones en YouTube para esta playlist." + (app.spotifyPlayback.lastResolveError.map { " (\($0))" } ?? "")
+            message = ok ? nil : "Sin versiónes en YouTube para esta playlist." + (app.spotifyPlayback.lastResolveError.map { " (\($0))" } ?? "")
         } catch {
             message = error.localizedDescription
         }
@@ -474,7 +474,7 @@ struct SpotifyPlaylistDetailView: View {
         defer { isWorking = false }
         message = "Resolviendo en YouTube Music…"
         let ok = await app.spotifyPlayback.playTracks(tracks, player: player, startIndex: index)
-        message = ok ? nil : "Sin versiones en YouTube para esta playlist." + (app.spotifyPlayback.lastResolveError.map { " (\($0))" } ?? "")
+        message = ok ? nil : "Sin versiónes en YouTube para esta playlist." + (app.spotifyPlayback.lastResolveError.map { " (\($0))" } ?? "")
     }
 
     private func playOn(_ device: SpotifyDevice) async {
@@ -511,13 +511,13 @@ struct SpotifyPlaylistDetailView: View {
         }
         guard !allSongs.isEmpty else {
             let detail = app.spotifyPlayback.lastResolveError.map { " (\($0))" } ?? ""
-            message = "Sin versiones descargables en YouTube para esta playlist.\(detail)"
+            message = "Sin versiónes descargables en YouTube para esta playlist.\(detail)"
             return
         }
         // La playlist descargada queda en la galeria de playlists (Biblioteca):
         // crear o refrescar su copia local espejo de esta playlist de Spotify.
         // No depende de que los bytes terminen: la fila muestra el estado de
-        // descarga en vivo y suena en cuanto cada cancion este lista.
+        // descarga en vivo y suena en cuanto cada canción este lista.
         let unresolvedEarly = tracks.count - allSongs.count
         let mirrorExists = app.library.userPlaylists.contains { $0.sourceId == "spotify-playlist:\(playlist.id)" }
         // En parcial por fallo transitorio no se encoge una copia ya buena a
@@ -527,7 +527,7 @@ struct SpotifyPlaylistDetailView: View {
             app.library.upsertUserPlaylist(sourceId: "spotify-playlist:\(playlist.id)", named: playlist.name, songs: allSongs)
         }
         // Letras (y foto persistida) para lo que ya estaba descargado (lo nuevo
-        // lo calienta el hook de Downloads al terminar cada cancion). En segundo plano.
+        // lo calienta el hook de Downloads al terminar cada canción). En segundo plano.
         let already = allSongs.filter { app.downloads.state(of: $0) == .downloaded }
         if !already.isEmpty {
             let client = app.lyrics
@@ -545,7 +545,7 @@ struct SpotifyPlaylistDetailView: View {
         var finalMessage = queuedFresh > 0 ? "\(queuedFresh) canciones en cola de descarga." : "Esas canciones ya estaban descargadas."
         finalMessage += " Tambien en tu galeria de playlists."
         if unresolved > 0 {
-            finalMessage += " Sin version en YouTube: \(unresolved)"
+            finalMessage += " Sin versión en YouTube: \(unresolved)"
             if let detail = app.spotifyPlayback.lastResolveError { finalMessage += " (\(detail))" }
             finalMessage += "."
         }
@@ -556,7 +556,7 @@ struct SpotifyPlaylistDetailView: View {
 // MARK: - Home: Spotify junto al resto de Koda
 
 /// Tarjeta del DJ de Spotify en el Home, como un elemento mas de Koda:
-/// un toque y suena la sesion oficial en el motor de la app.
+/// un toque y suena la sesión oficial en el motor de la app.
 struct SpotifyDJCard: View {
     @Environment(AppModel.self) private var app
     @Environment(Player.self) private var player
@@ -581,10 +581,10 @@ struct SpotifyDJCard: View {
                         .font(.largeTitle)
                         .foregroundStyle(.orange)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(dj?.isActive == true ? "DJ sonando aqui" : "DJ de Spotify").font(.headline)
+                        Text(dj?.isActive == true ? "DJ sonando aquí" : "DJ de Spotify").font(.headline)
                         Text(dj?.isActive == true
                              ? "\(dj?.stateTitle ?? "") — \(dj?.stateArtist ?? "")"
-                             : "Con voz, aqui en mus")
+                             : "Con voz, aquí en mus")
                             .font(.subheadline).foregroundStyle(.secondary)
                     }
                     Spacer()
@@ -649,7 +649,7 @@ struct SpotifyDJCard: View {
         note = "Arrancando…"
         do {
             try await app.spotifyPlayback.playDJ(player: player)
-            note = "DJ sonando aqui (sin voz: son canciones resueltas)."
+            note = "DJ sonando aquí (sin voz: son canciones resueltas)."
         } catch {
             note = error.localizedDescription
         }
@@ -657,7 +657,7 @@ struct SpotifyDJCard: View {
 }
 
 /// Tus playlists de Spotify en el Home de Koda, con hueco reservado mientras
-/// carga (sin saltos de layout). Lee el catalogo compartido de AppModel.
+/// carga (sin saltos de layout). Lee el catálogo compartido de AppModel.
 struct SpotifyPlaylistsShelf: View {
     @Environment(AppModel.self) private var app
     @Environment(Player.self) private var player
@@ -682,7 +682,7 @@ struct SpotifyPlaylistsShelf: View {
                                     Task { await playOnExternal(playlist, ext) }
                                 }
                             }
-                            Button("Reproducir aqui", systemImage: "play.circle.fill") {
+                            Button("Reproducir aquí", systemImage: "play.circle.fill") {
                                 Task { await playHereNow(playlist) }
                             }
                         }
@@ -731,14 +731,14 @@ struct SpotifyPlaylistsShelf: View {
         do {
             let tracks = try await app.spotifyAPI.playlistTracks(id: playlist.id, maxPages: 0)
             let ok = await app.spotifyPlayback.playTracks(tracks, player: player)
-            note = ok ? nil : "Sin versiones en YouTube para esta playlist." + (app.spotifyPlayback.lastResolveError.map { " (\($0))" } ?? "")
+            note = ok ? nil : "Sin versiónes en YouTube para esta playlist." + (app.spotifyPlayback.lastResolveError.map { " (\($0))" } ?? "")
         } catch {
             note = error.localizedDescription
         }
     }
 }
 
-/// Tus canciones favoritas de Spotify en el Home: tocar una suena aqui con
+/// Tus canciones favoritas de Spotify en el Home: tocar una suena aquí con
 /// el resto de Me gusta en cola, resolviendo en YouTube Music.
 struct SpotifyLikedShelf: View {
     @Environment(AppModel.self) private var app
@@ -751,10 +751,15 @@ struct SpotifyLikedShelf: View {
                 if liked.isEmpty && !app.spotifyCatalogue.isLoaded {
                     ShelfView(title: "Me gusta de Spotify") {
                         ForEach(0..<4, id: \.self) { _ in
-                            CoverCard(artwork: nil, title: "Cancion", subtitle: "", width: 140)
+                            CoverCard(artwork: nil, title: "Canción", subtitle: "", width: 140)
                         }
                     }
                     .loadingPlaceholder()
+                } else if let errorText = app.spotifyCatalogue.lastError {
+                    Text(errorText)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 20)
                 } else if !liked.isEmpty {
                     ShelfView(title: "Me gusta de Spotify", strapline: "\(liked.count) canciones") {
                         ForEach(Array(liked.enumerated()), id: \.offset) { index, track in
@@ -762,7 +767,7 @@ struct SpotifyLikedShelf: View {
                                 Task {
                                     do {
                                         let ok = try await app.playSpotifyTracks(liked, startIndex: index)
-                                        note = ok ? nil : "Sin version en YouTube para esa cancion." + (app.spotifyPlayback.lastResolveError.map { " (\($0))" } ?? "")
+                                        note = ok ? nil : "Sin versión en YouTube para esa canción." + (app.spotifyPlayback.lastResolveError.map { " (\($0))" } ?? "")
                                     } catch {
                                         note = error.localizedDescription
                                     }
@@ -774,7 +779,7 @@ struct SpotifyLikedShelf: View {
                             .contextMenu {
                                 if app.spotifyExternal?.isActive == true, let ext = app.spotifyExternal {
                                     Button("A\u{00f1}adir a la cola del dispositivo", systemImage: "text.badge.plus") {
-                                        Task { _ = await ext.addToQueue(track) }
+                                        Task { note = await ext.addToQueue(track) ? "Añadida a la cola de \(ext.deviceName.isEmpty ? "Spotify" : ext.deviceName)." : "No se pudo añadir a la cola." }
                                     }
                                 }
                             }
@@ -803,10 +808,15 @@ struct SpotifyRecentShelf: View {
                 if recent.isEmpty && !app.spotifyCatalogue.isLoaded {
                     ShelfView(title: "Escuchado en Spotify") {
                         ForEach(0..<4, id: \.self) { _ in
-                            CoverCard(artwork: nil, title: "Cancion", subtitle: "", width: 140)
+                            CoverCard(artwork: nil, title: "Canción", subtitle: "", width: 140)
                         }
                     }
                     .loadingPlaceholder()
+                } else if let errorText = app.spotifyCatalogue.lastError {
+                    Text(errorText)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 20)
                 } else if !recent.isEmpty {
                     ShelfView(title: "Escuchado en Spotify") {
                         ForEach(Array(recent.enumerated()), id: \.offset) { index, track in
@@ -814,7 +824,7 @@ struct SpotifyRecentShelf: View {
                                 Task {
                                     do {
                                         let ok = try await app.playSpotifyTracks(recent, startIndex: index)
-                                        note = ok ? nil : "Sin version en YouTube para esa cancion." + (app.spotifyPlayback.lastResolveError.map { " (\($0))" } ?? "")
+                                        note = ok ? nil : "Sin versión en YouTube para esa canción." + (app.spotifyPlayback.lastResolveError.map { " (\($0))" } ?? "")
                                     } catch {
                                         note = error.localizedDescription
                                     }
@@ -826,7 +836,7 @@ struct SpotifyRecentShelf: View {
                             .contextMenu {
                                 if app.spotifyExternal?.isActive == true, let ext = app.spotifyExternal {
                                     Button("A\u{00f1}adir a la cola del dispositivo", systemImage: "text.badge.plus") {
-                                        Task { _ = await ext.addToQueue(track) }
+                                        Task { note = await ext.addToQueue(track) ? "Añadida a la cola de \(ext.deviceName.isEmpty ? "Spotify" : ext.deviceName)." : "No se pudo añadir a la cola." }
                                     }
                                 }
                             }
@@ -846,7 +856,7 @@ struct SpotifyRecentShelf: View {
 /// "Escuchar en" dentro del reproductor, como en mus: este iPhone (Koda),
 /// lo que suena en Spotify ahora mismo, la salida del sistema (AirPlay) y
 /// los dispositivos Spotify (Alexa/Connect). Tocar un dispositivo manda la
-/// cancion actual si vino del catalogo de Spotify (con su posicion).
+/// canción actual si vino del catálogo de Spotify (con su posicion).
 struct SpotifyDevicesSheet: View {
     @Environment(AppModel.self) private var app
     @Environment(Player.self) private var player
@@ -855,6 +865,7 @@ struct SpotifyDevicesSheet: View {
     @State private var spotifyNow: SpotifyPlaybackState?
     @State private var message: String?
     @State private var isWorking = false
+    @State private var isLoadingDevices = true
 
     private var localTrackId: String? { app.spotifyPlayback.spotifyTrackID(for: player.current) }
     private var ext: SpotifyExternalSessionController? { app.spotifyExternal?.isActive == true ? app.spotifyExternal : nil }
@@ -862,6 +873,9 @@ struct SpotifyDevicesSheet: View {
     var body: some View {
         NavigationStack {
             List {
+                if let message {
+                    Text(message).font(.footnote).foregroundStyle(.secondary)
+                }
                 Section {
                     Button {
                         if let ext {
@@ -888,6 +902,7 @@ struct SpotifyDevicesSheet: View {
                             Spacer()
                             Text("SONANDO").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
                             Button("Detener") { dj.stop() }
+                            .padding(.horizontal, 10).frame(minHeight: 44)
                                 .font(.caption.weight(.semibold))
                         }
                     }
@@ -901,6 +916,7 @@ struct SpotifyDevicesSheet: View {
                             Spacer()
                             Text(ext.isPaused ? "PAUSADO" : "SONANDO").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
                             Button("Detener") { ext.stop() }
+                            .padding(.horizontal, 10).frame(minHeight: 44)
                                 .font(.caption.weight(.semibold))
                         }
                     }
@@ -933,8 +949,12 @@ struct SpotifyDevicesSheet: View {
 
                 Section {
                     if devices.isEmpty {
-                        Text("Sin dispositivos Spotify. Reproduce algo en tu Alexa una vez y vuelve a abrir esta lista.")
-                            .foregroundStyle(.secondary)
+                        if isLoadingDevices {
+                            ProgressView().frame(maxWidth: .infinity, alignment: .center)
+                        } else {
+                            Text("Sin dispositivos Spotify. Reproduce algo en tu Alexa una vez y vuelve a abrir esta lista.")
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     ForEach(devices) { device in
                         Button {
@@ -953,11 +973,8 @@ struct SpotifyDevicesSheet: View {
                 }
 
                 if player.current != nil && localTrackId == nil {
-                    Text("Esta cancion no es de Spotify: tocar un dispositivo mueve la sesion de Spotify alli (sigue lo que sonaba en Spotify).")
+                    Text("Esta canción no es de Spotify: tocar un dispositivo mueve la sesión de Spotify alli (sigue lo que sonaba en Spotify).")
                         .font(.footnote).foregroundStyle(.secondary)
-                }
-                if let message {
-                    Text(message).font(.footnote).foregroundStyle(.secondary)
                 }
             }
             .navigationTitle("Escuchar en")
@@ -986,14 +1003,15 @@ struct SpotifyDevicesSheet: View {
     private func load() async {
         do {
             // El dispositivo SDK del DJ no es fila: ya tiene la suya arriba
-            // ("Este iPhone (DJ...)"); tocarlo aqui transferia y el pause async
-            // de stop() podia pausar la sesion recien adoptada.
+            // ("Este iPhone (DJ...)"); tocarlo aquí transferia y el pause async
+            // de stop() podia pausar la sesión recien adoptada.
             devices = try await app.spotifyAPI.devices().filter { $0.name != "mus DJ" && $0.name != "Koda DJ" }
         } catch {
             message = error.localizedDescription
         }
         spotifyNow = try? await app.spotifyAPI.currentlyPlaying()
         await app.refreshExternalOnForeground()
+        isLoadingDevices = false
     }
 
     private func playThere(_ device: SpotifyDevice) async {
@@ -1001,10 +1019,10 @@ struct SpotifyDevicesSheet: View {
         defer { isWorking = false }
         do {
             if device.isActive || localTrackId == nil {
-                // La sesion de Spotify continua en ese dispositivo (mus).
+                // La sesión de Spotify continua en ese dispositivo (mus).
                 try await app.transferToDevice(deviceId: device.id, name: device.name)
             } else if let trackId = localTrackId {
-                // Esta cancion concreta, en su posicion.
+                // Esta canción concreta, en su posicion.
                 try await app.sendToDevice(deviceId: device.id, name: device.name,
                                            uris: ["spotify:track:\(trackId)"],
                                            positionMs: Int(player.position() * 1000))

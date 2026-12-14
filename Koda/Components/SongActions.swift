@@ -115,7 +115,7 @@ struct SongMenuButton: View {
             Image(systemName: "ellipsis")
                 .font(.scaled(.body).weight(.semibold))
                 .foregroundStyle(.secondary)
-                .frame(width: 36, height: 44)
+                .frame(minWidth: 44, height: 44)
                 .contentShape(.rect)
         }
         .accessibilityLabel("More")
