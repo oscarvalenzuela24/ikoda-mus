@@ -22,40 +22,35 @@ enum SmartCropFallback {
         var image: UIImage
     }
 
-    /// Clips YA generados y finales en disco, sin pedir la fuente: si existen,
-    /// la Lock Screen los sirve aunque la variante 720 ya no este en URLCache
-    /// (antes se pedian red primero y sin ella se perdian clips hechos).
-    /// Final = existe y sin marca provisional `.nv` (misma regla que el loader).
-    private static func existingFinalClips(hash: String) -> (square: URL?, tall: URL?, tallJPEG: URL?) {
+    /// El clip YA en disco para la forma pedida, sin pedir la fuente ni generar:
+    /// si existe, la Lock Screen lo sirve tal cual (aunque la 720 ya no este en
+    /// URLCache). Ojo §82.15: el tall provisional (`.nv`) TAMBIEN se sirve en
+    /// segundo plano — es el estado normal tras generar en background y el
+    /// loader lo devuelve igual; tratarlo como ausente devolvia tall=nil con
+    /// preview extendida y el sistema caia al cuadrado con blur. En primer
+    /// plano el provisional NO se cortocircuita: manda el flujo de generacion
+    /// que lo finaliza con Vision completo (diseño `.nv` de mus). El rescate
+    /// es POR FORMA: si falta la de ESA forma, manda la generacion de siempre.
+    private static func existingClipFile(for shape: MotionArtwork.Shape, hash: String, allowProvisional: Bool) -> URL? {
         let fm = FileManager.default
-        let square = directory.appendingPathComponent("art-\(hash)_1x1v3.mp4")
-        let tallB = directory.appendingPathComponent("art-\(hash)_3x4v15b.mp4")
-        let tallA = directory.appendingPathComponent("art-\(hash)_3x4v15a.mp4")
-        let marker = directory.appendingPathComponent("art-\(hash)_3x4v15a.nv")
-        let exists = { (u: URL) in fm.fileExists(atPath: u.path) }
-        let finalTall = exists(marker) ? nil : (exists(tallB) ? tallB : (exists(tallA) ? tallA : nil))
-        let tallJPEG: URL?
-        if exists(directory.appendingPathComponent("art-\(hash)_tall15b.jpg")) {
-            tallJPEG = directory.appendingPathComponent("art-\(hash)_tall15b.jpg")
-        } else if exists(directory.appendingPathComponent("art-\(hash)_tall15a.jpg")) {
-            tallJPEG = directory.appendingPathComponent("art-\(hash)_tall15a.jpg")
-        } else {
-            tallJPEG = nil
+        let exists = { (name: String) in fm.fileExists(atPath: directory.appendingPathComponent(name).path) }
+        switch shape {
+        case .tall:
+            let anyTall = exists("art-\(hash)_3x4v15b.mp4")
+                ? directory.appendingPathComponent("art-\(hash)_3x4v15b.mp4")
+                : exists("art-\(hash)_3x4v15a.mp4") ? directory.appendingPathComponent("art-\(hash)_3x4v15a.mp4") : nil
+            guard let anyTall else { return nil }
+            let isFinal = !exists("art-\(hash)_3x4v15a.nv")
+            return isFinal || allowProvisional ? anyTall : nil
+        default:
+            return exists("art-\(hash)_1x1v3.mp4") ? directory.appendingPathComponent("art-\(hash)_1x1v3.mp4") : nil
         }
-        return (exists(square) ? square : nil, finalTall, tallJPEG)
     }
 
     private static func clips(for song: Song, allowBackground: Bool = false) async -> Made? {
         guard !song.isVideo, let artwork = song.artwork else { return nil }
         let url = artwork.url(pixels: 720)
         let hash = SmartCropLoader.hash(for: url)
-        let existing = existingFinalClips(hash: hash)
-        if existing.square != nil || existing.tall != nil {
-            // `image` aqui no lo lee ningun llamante (solo importan los ficheros):
-            // la persistida local si esta; si no, un placeholder vacio.
-            let image = ImagePipeline.localImage(for: url, pixels: 720) ?? UIImage()
-            return Made(square: existing.square, tall: existing.tall, tallJPEG: existing.tallJPEG, hash: hash, image: image)
-        }
         guard let image = await ImagePipeline.shared.image(url, pixels: 720) else { return nil }
         let made = await SmartCropLoader.makeClips(image: image, hash: hash, directory: directory, allowBackground: allowBackground)
         guard made.square != nil || made.tall != nil else { return nil }
@@ -71,9 +66,19 @@ enum SmartCropFallback {
         return Made(square: made.square, tall: made.tall, tallJPEG: tallJPEG, hash: hash, image: image)
     }
 
-    /// El fichero del clip para la forma pedida (o el otro si falta).
+    /// El fichero del clip para la forma pedida (exacta, sin cruzar formas):
+    /// primero el que ya este en disco para esa forma; si falta, generacion de
+    /// siempre; y si aun asi no sale (sin fuente ni red), lo que haya en disco
+    /// en ese momento antes que un nil que cambie la preview a blur.
     static func clipFile(for song: Song, shape: MotionArtwork.Shape, allowBackground: Bool = false) async -> URL? {
-        guard let made = await clips(for: song, allowBackground: allowBackground) else { return nil }
+        guard !song.isVideo, let artwork = song.artwork else { return nil }
+        let hash = SmartCropLoader.hash(for: artwork.url(pixels: 720))
+        if let existing = existingClipFile(for: shape, hash: hash, allowProvisional: SmartCropLoader.isBackgrounded) { return existing }
+        guard let made = await clips(for: song, allowBackground: allowBackground) else {
+            // Generar fallo (sin fuente/red): lo que haya en disco, provisional
+            // incluido, antes que un nil que cambie la preview a blur.
+            return existingClipFile(for: shape, hash: hash, allowProvisional: true)
+        }
         switch shape {
         case .tall: return made.tall
         default: return made.square
@@ -97,16 +102,27 @@ enum SmartCropFallback {
 
     nonisolated private static func previewImage(for song: Song, shape: MotionArtwork.Shape, hash: String) async -> UIImage? {
         let dir = URL.cachesDirectory.appending(path: "SmartCrop")
+        guard let url = song.artwork?.url(pixels: 720) else { return nil }
         if shape == .tall {
+            // La preview extendida solo cuando el clip se va a poder servir: ya
+            // hay mp4 tall en disco (final o provisional) o la fuente esta
+            // persistida local (se genera sin red). Un JPEG huerfano sin mp4 ni
+            // fuente local enseñaba el extendido y el handler de video devolvia
+            // nil: cambio feo a cuadrado con blur. Sin clip ni fuente, mejor
+            // nil consistente desde el principio (o recorte si la fuente viene).
             let fm = FileManager.default
-            for suffix in ["b", "a"] {
-                let jpeg = dir.appendingPathComponent("art-\(hash)_tall15\(suffix).jpg")
-                if let data = try? Data(contentsOf: jpeg), let image = UIImage(data: data) {
-                    return image
+            let tallServed = fm.fileExists(atPath: dir.appendingPathComponent("art-\(hash)_3x4v15b.mp4").path)
+                || fm.fileExists(atPath: dir.appendingPathComponent("art-\(hash)_3x4v15a.mp4").path)
+            let hasLocalSource = song.artwork.map { ImagePipeline.hasPersisted(artwork: $0) } ?? false
+            if tallServed || hasLocalSource {
+                for suffix in ["b", "a"] {
+                    let jpeg = dir.appendingPathComponent("art-\(hash)_tall15\(suffix).jpg")
+                    if let data = try? Data(contentsOf: jpeg), let image = UIImage(data: data) {
+                        return image
+                    }
                 }
             }
         }
-        guard let url = song.artwork?.url(pixels: 720) else { return nil }
         let image = await ImagePipeline.shared.image(url, pixels: 720)
         guard shape == .tall, let image, let cg = image.cgImage else { return image }
         // Sin JPEG tall todavia: recorte central 3:4 en vez de la cuadrada entera (que el sistema cortaria mal).

@@ -23,6 +23,17 @@ public enum SmartCropLoader {
         #endif
     }
 
+    /// Si el motor esta en modo segundo plano (decisiones provisionales):
+    /// el llamante decide si un clip provisional `.nv` se sirve tal cual
+    /// (background) o se finaliza regenerando (primer plano).
+    public static var isBackgrounded: Bool {
+        #if os(iOS)
+        ArtworkComposer.isBackgrounded
+        #else
+        false
+        #endif
+    }
+
     #if os(iOS)
     /// Generaciones en vuelo por hash: Now Playing, la pantalla completa y la
     /// Lock Screen piden lo mismo a la vez y no deben generar tres veces.
