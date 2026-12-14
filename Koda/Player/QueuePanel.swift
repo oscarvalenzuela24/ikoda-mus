@@ -94,6 +94,10 @@ struct QueuePanel: View {
                             .listRowBackground(Color.clear)
                             .listRowSeparatorTint(Color.primary.opacity(0.15))
                     }
+                    .onMove { source, destination in
+                        guard let first = source.first, ext.queueTracks.indices.contains(first) else { return }
+                        ext.dragQueueItem(ext.queueTracks[first], toDestination: destination)
+                    }
                     if ext.queueTracks.isEmpty && ext.queueCurrentlyPlaying == nil {
                         Text("Sin cola en este dispositivo.")
                             .foregroundStyle(Color.secondary)

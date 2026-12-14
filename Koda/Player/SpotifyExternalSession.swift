@@ -19,6 +19,9 @@ final class SpotifyExternalSessionController {
     private(set) var deviceId = ""
     private(set) var deviceName = ""
     private(set) var trackId = ""
+    /// Contexto (playlist/album) del que viene la reproduccion, si lo hay: con el
+    /// se puede saltar a un tema concreto de la cola dentro de su contexto.
+    private(set) var contextUri: String?
     private(set) var stateTitle = ""
     private(set) var stateArtist = ""
     private(set) var albumTitle: String?
@@ -91,6 +94,9 @@ final class SpotifyExternalSessionController {
         }
         player.pause(from: "Spotify en dispositivo")
         isActive = true
+        // Lock normal desde ya: publicar limpia cualquier animada local residual
+        // (Smart Crop de la cancion anterior) hasta que llegue el primer sondeo.
+        publishNowPlaying()
         emptyPolls = 0
         startPolling()
     }
@@ -133,6 +139,7 @@ final class SpotifyExternalSessionController {
         deviceId = ""
         deviceName = ""
         trackId = ""
+        contextUri = nil
         stateTitle = ""
         stateArtist = ""
         albumTitle = nil
@@ -219,6 +226,7 @@ final class SpotifyExternalSessionController {
         guard isActive else { return }
         let changedTrack = state.trackId != trackId
         trackId = state.trackId
+        contextUri = state.contextUri
         stateTitle = state.title
         stateArtist = state.artistLine
         albumTitle = state.albumTitle
@@ -415,8 +423,9 @@ final class SpotifyExternalSessionController {
         }
     }
 
-    /// Tocar una fila de la cola externa: como en mus, solo salta si es la
-    /// primera (Spotify no deja saltar a un tema concreto de la cola).
+    /// Tocar una fila de la cola externa: si la cola viene de un contexto
+    /// (playlist/album), se salta a ese tema dentro de su contexto como en la
+    /// app de Spotify; sin contexto, como en mus, solo salta si es la primera.
     func playQueueItem(_ track: SpotifyTrack) async {
         guard isActive, !deviceId.isEmpty else { return }
         let generation = sessionGeneration
@@ -424,7 +433,17 @@ final class SpotifyExternalSessionController {
         do {
             let fresh = try await api.queue(deviceId: target)
             guard isActive, sessionGeneration == generation else { return }
-            guard fresh.queue.first?.uri == track.uri else {
+            if fresh.queue.first?.uri != track.uri {
+                if let contextUri, !contextUri.isEmpty {
+                    try await api.play(deviceId: target, contextUri: contextUri, offsetUri: track.uri)
+                    guard isActive, sessionGeneration == generation else { return }
+                    queueNote = nil
+                    try? await Task.sleep(for: .milliseconds(1200))
+                    guard isActive, sessionGeneration == generation else { return }
+                    await refreshNow()
+                    await refreshQueue()
+                    return
+                }
                 queueNote = "Spotify no deja saltar a un tema concreto de la cola: pulsa siguiente hasta llegar."
                 return
             }
@@ -439,6 +458,17 @@ final class SpotifyExternalSessionController {
             if sessionGeneration == generation {
                 queueNote = error.localizedDescription
             }
+        }
+    }
+
+    /// Arrastrar una fila de la cola hasta arriba = ponerla siguiente (con
+    /// contexto salta a ese tema; sin el, solo vale si ya es la primera).
+    func dragQueueItem(_ track: SpotifyTrack, toDestination destination: Int) {
+        guard isActive else { return }
+        if destination == 0 {
+            Task { await playQueueItem(track) }
+        } else {
+            queueNote = "La cola del dispositivo no se reordena arrastrando: arrastra una cancion hasta arriba para ponerla siguiente."
         }
     }
 

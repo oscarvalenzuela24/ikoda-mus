@@ -151,6 +151,8 @@ final class SpotifyWebDJController {
                 self?.handle(command) ?? false
             }
             player.pause(from: "DJ Spotify aquí")
+            // Lock normal desde ya: limpia cualquier animada local residual al reclamar.
+            publishNowPlaying()
             do {
                 try await api.play(deviceId: deviceId, contextUri: SpotifyPlayback.djContextURI)
             } catch let error as SpotifyError {
