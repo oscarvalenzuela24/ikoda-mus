@@ -690,6 +690,27 @@ public enum ArtworkVideoMaker {
                    allowBackground: allowBackground, out: dir.appendingPathComponent("art-\(hash)_1x1v3.mp4"))
     }
 
+    /// Solo el JPEG tall (primer fotograma del clip, misma decision/geometria):
+    /// la preview de la Lock Screen enseña ESTO en vez de un recorte central
+    /// distinto que luego cambiaba al llegar el video (extendido -> mas corto).
+    /// No codifica ni escribe .nv ni borra nada: el clip se genera despues por el camino de siempre.
+    public static func makeTallJPEG(image: UIImage, hash: String, dir: URL, allowBackground: Bool = false) -> URL? {
+        if ArtworkComposer.isBackgrounded && !allowBackground { return nil }
+        let dec: ArtworkHybridV12.Decision?
+        if let cg0 = ArtworkComposer.normalizedForDecision(image) {
+            dec = ArtworkComposer.resolvedDecision(cg: cg0, preferFull: false)
+        } else { dec = nil }
+        let resolved = dec?.useCrop ?? false
+        let jpegURL = dir.appendingPathComponent("art-\(hash)_tall15\(resolved ? "b" : "a").jpg")
+        if FileManager.default.fileExists(atPath: jpegURL.path) { return jpegURL }
+        guard let L = ArtworkComposer.layers(for: image, size: CGSize(width: 720, height: 960), soft: true, fullBleed: resolved, givenDecision: dec),
+              let frame = ArtworkComposer.firstFrame(L, size: CGSize(width: 720, height: 960), mode: .tall),
+              let data = frame.jpegData(compressionQuality: 0.90) else { return nil }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? data.write(to: jpegURL, options: .atomic)
+        return jpegURL
+    }
+
     @discardableResult
     private static func render(image: UIImage, size: CGSize, mode: ArtworkMode, fullBleed: Bool = false,
                                allowBackground: Bool = false, out: URL, jpegOut: URL? = nil, decision: ArtworkHybridV12.Decision? = nil) -> Bool {

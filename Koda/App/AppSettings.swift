@@ -227,16 +227,12 @@ final class AppSettings {
         let d = UserDefaults.standard
         theme = d.string(forKey: Keys.theme).flatMap(Theme.init(rawValue:)) ?? .system
         animatesPlayerBackground = d.object(forKey: Keys.animatedBackground) as? Bool ?? true
-        // Loop de Apple apagado por defecto en este fork: Smart Crop manda en el Lock Screen.
-        animatedArt = d.string(forKey: Keys.animatedArt).flatMap(AnimatedArt.init(rawValue:)) ?? .off
-        // Este fork desactiva los loops de Apple por defecto (Smart Crop es el
-        // motor de portadas): migracion unica para instalaciones existentes.
-        if d.object(forKey: Keys.animatedArtOffMigrated) == nil {
-            animatedArt = .off
-            // didSet no corre en init: se persiste aqui para que no revierta.
-            d.set(AnimatedArt.off.rawValue, forKey: Keys.animatedArt)
-            d.set(true, forKey: Keys.animatedArtOffMigrated)
-        }
+        // Animated Art (Apple) encendido por defecto solo en Wi-Fi: en la Lock
+        // Screen se prefiere el arte ya hecho de Apple cuando el album lo trae.
+        // Sin clave guardada = nunca eligio: manda este defecto. Quien lo apago
+        // a proposito tiene su "off" guardado y se respeta; la migracion vieja
+        // que forzaba Off a instalaciones existentes se retira (ya corrio).
+        animatedArt = d.string(forKey: Keys.animatedArt).flatMap(AnimatedArt.init(rawValue:)) ?? .wifiOnly
         smartArtworkEnabled = d.object(forKey: Keys.smartArtwork) as? Bool ?? true
         tiltArtworkEnabled = d.object(forKey: Keys.tiltArtwork) as? Bool ?? true
         showsChartsOnHome = d.object(forKey: Keys.homeCharts) as? Bool ?? true

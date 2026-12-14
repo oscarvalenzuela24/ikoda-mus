@@ -119,6 +119,14 @@ public enum SmartCropLoader {
         return result
     }
 
+    /// El JPEG tall (primer fotograma del clip) sin codificar el video: para
+    /// que la preview de la Lock Screen tenga ya la geometria final.
+    public static func tallJPEG(image: UIImage, hash: String, directory: URL, allowBackground: Bool = false) async -> URL? {
+        await Task.detached(priority: .utility) {
+            ArtworkVideoMaker.makeTallJPEG(image: image, hash: hash, dir: directory, allowBackground: allowBackground)
+        }.value
+    }
+
     /// Borra los clips mas viejos si la cache pasa de `maxBytes` (400 MB).
     /// Solo ficheros de clips (`art-*`), nunca la tienda de decisiones.
     private static func prune(directory: URL, maxBytes: Int64) {

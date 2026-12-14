@@ -100,32 +100,41 @@ enum SmartCropFallback {
         let dir = URL.cachesDirectory.appending(path: "SmartCrop")
         guard let url = song.artwork?.url(pixels: 720) else { return nil }
         if shape == .tall {
-            // La preview extendida solo cuando el clip se va a poder servir: ya
-            // hay mp4 tall en disco (final o provisional) o la fuente esta
-            // persistida local (se genera sin red). Un JPEG huerfano sin mp4 ni
-            // fuente local enseñaba el extendido y el handler de video devolvia
-            // nil: cambio feo a cuadrado con blur. Sin clip ni fuente, mejor
-            // nil consistente desde el principio (o recorte si la fuente viene).
             let fm = FileManager.default
-            let tallServed = fm.fileExists(atPath: dir.appendingPathComponent("art-\(hash)_3x4v15b.mp4").path)
-                || fm.fileExists(atPath: dir.appendingPathComponent("art-\(hash)_3x4v15a.mp4").path)
-            let hasLocalSource = song.artwork.map { ImagePipeline.hasPersisted(artwork: $0) } ?? false
-            if tallServed || hasLocalSource {
+            let existsMP4 = { (name: String) in fm.fileExists(atPath: dir.appendingPathComponent(name).path) }
+            let tallMP4 = existsMP4("art-\(hash)_3x4v15b.mp4") || existsMP4("art-\(hash)_3x4v15a.mp4")
+            let marker = existsMP4("art-\(hash)_3x4v15a.nv")
+            func existingJPEG() -> UIImage? {
                 for suffix in ["b", "a"] {
                     let jpeg = dir.appendingPathComponent("art-\(hash)_tall15\(suffix).jpg")
-                    if let data = try? Data(contentsOf: jpeg), let image = UIImage(data: data) {
-                        return image
-                    }
+                    if let data = try? Data(contentsOf: jpeg), let image = UIImage(data: data) { return image }
                 }
+                return nil
             }
+            // Clip final en disco: su JPEG es la preview exacta (misma geometria, sin cambio despues).
+            if tallMP4 && !marker, let img = existingJPEG() { return img }
+            // Fuente obtenible (local persistida o red): generar el JPEG del clip
+            // con la decision de ahora (provisional en bg, final en fg). Asi la
+            // preview ya es el extendido que servira el video: nada de enseñar
+            // un recorte central y cambiar a uno mas corto al llegar el clip.
+            let source = await ImagePipeline.shared.image(url, pixels: 720)
+            if let source,
+               let jpegURL = await SmartCropLoader.tallJPEG(image: source, hash: hash, directory: dir, allowBackground: true),
+               let data = try? Data(contentsOf: jpegURL), let img = UIImage(data: data) {
+                return img
+            }
+            // Sin fuente generable: lo provisional en disco (el handler de video lo sirve de respaldo).
+            if tallMP4, let img = existingJPEG() { return img }
+            if let source, let cg = source.cgImage {
+                // Ultimo recurso: recorte central 3:4.
+                let cropWidth = min(cg.width, Int(Double(cg.height) * 3.0 / 4.0))
+                guard cropWidth > 0, cropWidth < cg.width,
+                      let cropped = cg.cropping(to: CGRect(x: (cg.width - cropWidth) / 2, y: 0, width: cropWidth, height: cg.height)) else { return source }
+                return UIImage(cgImage: cropped)
+            }
+            return nil
         }
-        let image = await ImagePipeline.shared.image(url, pixels: 720)
-        guard shape == .tall, let image, let cg = image.cgImage else { return image }
-        // Sin JPEG tall todavia: recorte central 3:4 en vez de la cuadrada entera (que el sistema cortaria mal).
-        let cropWidth = min(cg.width, Int(Double(cg.height) * 3.0 / 4.0))
-        guard cropWidth > 0, cropWidth < cg.width,
-              let cropped = cg.cropping(to: CGRect(x: (cg.width - cropWidth) / 2, y: 0, width: cropWidth, height: cg.height)) else { return image }
-        return UIImage(cgImage: cropped)
+        return await ImagePipeline.shared.image(url, pixels: 720)
     }
 
     nonisolated private static func makeLazy(id: String, song: Song, shape: MotionArtwork.Shape, hash: String) -> MPMediaItemAnimatedArtwork {
