@@ -192,7 +192,7 @@ final class AppModel {
         // Barrido de portadas persistidas huerfanas al arrancar (de descargas ya
         // borradas o cuyo hook aterrizo tras el borrado): solo las de las guardadas.
         let keepArtworkHashes = Set(downloads.songs.compactMap { $0.artwork.map { SmartCropLoader.hash(for: $0.url(pixels: 720)) } })
-        if !keepArtworkHashes.isEmpty || (try? FileManager.default.contentsOfDirectory(at: ImagePipeline.persistedDirectory)) != nil {
+        if !keepArtworkHashes.isEmpty || FileManager.default.fileExists(atPath: ImagePipeline.persistedDirectory.path) {
             Task.detached(priority: .utility) {
                 await ImagePipeline.shared.sweepPersisted(keeping: keepArtworkHashes)
             }

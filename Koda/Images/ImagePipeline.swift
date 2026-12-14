@@ -44,7 +44,7 @@ actor ImagePipeline {
     /// Borra las portadas persistidas huerfanas (de descargas ya borradas):
     /// conserva solo los hashes que se le pasan (los de las canciones guardadas).
     func sweepPersisted(keeping hashes: Set<String>) {
-        guard let files = try? FileManager.default.contentsOfDirectory(at: Self.persistedDirectory) else { return }
+        guard let files = try? FileManager.default.contentsOfDirectory(at: Self.persistedDirectory, includingPropertiesForKeys: []) else { return }
         for file in files where file.lastPathComponent.hasPrefix("art-") && file.pathExtension == "jpg" {
             let hash = String(file.lastPathComponent.dropFirst(4).dropLast(4))
             if !hashes.contains(hash) { try? FileManager.default.removeItem(at: file) }
