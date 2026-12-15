@@ -229,15 +229,17 @@ public nonisolated enum TrackAnalyzer {
             }
 
             // The smoothed envelope: mean power over the second centred on each 0.1 s step.
+            // Prefix-sum: O(n) instead of re-summing a 1 s window (21 frames) per step.
             let perHop = Int((Self.smoothHop / Self.frame).rounded())
             let halfWindow = Int((0.5 / Self.frame).rounded())
+            var prefixSum = [Float](repeating: 0, count: frameCount + 1)
+            for j in 0..<frameCount { prefixSum[j + 1] = prefixSum[j] + power[j] }
             var smooth: [Float] = []
+            smooth.reserveCapacity(frameCount / max(1, perHop))
             var i = 0
             while i < frameCount {
                 let lo = max(0, i - halfWindow), hi = min(frameCount, i + halfWindow)
-                var sum: Float = 0
-                for j in lo..<hi { sum += power[j] }
-                smooth.append(Self.db(sum / Float(hi - lo)))
+                smooth.append(Self.db((prefixSum[hi] - prefixSum[lo]) / Float(hi - lo)))
                 i += perHop
             }
             func smoothTime(_ k: Int) -> Double { Double(k) * Self.smoothHop }
@@ -344,12 +346,12 @@ public nonisolated enum TrackAnalyzer {
             var power = [Float](repeating: 0, count: bins)
             var diff = [Float](repeating: 0, count: bins)
             var clipped = [Float](repeating: 0, count: bins)
+            var imPower = [Float](repeating: 0, count: bins)
             let count = vDSP_Length(bins)
             while start + n <= samples.count {
                 for k in 0..<n { windowed[k] = samples[start + k] * hann[k] }
                 _ = dft.transform(real: windowed, imaginary: zeros, realOut: &reOut, imaginaryOut: &imOut)
                 // power = re^2 + im^2 (vsq escribe; el primero piso, el segundo suma via temporal)
-                var imPower = [Float](repeating: 0, count: bins)
                 vDSP_vsq(reOut, 1, &power, 1, count)
                 vDSP_vsq(imOut, 1, &imPower, 1, count)
                 vDSP_vadd(power, 1, imPower, 1, &power, 1, count)
@@ -449,6 +451,17 @@ public nonisolated enum TrackAnalyzer {
             values.withUnsafeBufferPointer { vDSP_meanv($0.baseAddress! + a, 1, &mean, vDSP_Length(b - a)) }
             guard mean > 0 else { return nil }
             var best: (score: Float, period: Double, phase: Double) = (-1, approx, 0)
+            // Puntero directo a los onsets: mismo recorrido que value(at:), sin
+            // llamada ni guardas por muestra (~6M taps por cancion en las rejillas).
+            let valuesPtr = UnsafeRawPointer(values).assumingMemoryBound(to: Float.self)
+            func onsetAt(_ x: Double) -> Float {
+                guard x >= 0 else { return 0 }
+                let idx = Int(x)
+                guard idx + 1 < values.count else { return 0 }
+                let f = Float(x - Double(idx))
+                return valuesPtr.load(fromByteOffset: idx * MemoryLayout<Float>.stride, as: Float.self) * (1 - f)
+                    + valuesPtr.load(fromByteOffset: (idx + 1) * MemoryLayout<Float>.stride, as: Float.self) * f
+            }
             var scale = 1 - spread
             while scale <= 1 + spread {
                 let p = approx * scale
@@ -456,7 +469,7 @@ public nonisolated enum TrackAnalyzer {
                 var phase = 0.0
                 while phase < p {
                     var sum: Float = 0
-                    for k in 0..<beats { sum += value(at: lo + phase + Double(k) * p) }
+                    for k in 0..<beats { sum += onsetAt(lo + phase + Double(k) * p) }
                     let score = sum / Float(max(1, beats))
                     if score > best.score { best = (score, p, phase) }
                     phase += 0.25

@@ -256,6 +256,15 @@ enum LockScreenAnimatedArt {
     static func artwork(for song: Song, app: AppModel) async -> [String: MPMediaItemAnimatedArtwork] {
         let setting = app.settings.animatedArt
         var out: [String: MPMediaItemAnimatedArtwork] = [:]
+        // Arte animado de YouTube (Canvas 1:1): evaluado y DESCARTADO como
+        // respaldo (dic-2026). InnerTube no expone Canvas en el browse de album
+        // de esta app (grep sin resultados en InnerTube/Parsing), y el Canvas de
+        // YouTube vive en el reproductor de la app oficial atado a la cancion
+        // concreta, sin API publica estable: haria falta raspar el HTML del
+        // reproductor (fragil, cambia sin avisar) para sacar un loop cuadrado
+        // que ademas pisaria la mascara 1:1 donde el sistema ya pide 3:4.
+        // Apple primero (ya hecho, vertical nativo) + Smart Crop siempre recorta
+        // cubren mejor con menos fragilidad. Reabrir solo con endpoint estable.
         // El arte YA HECHO de Apple (motionDetailSquare/Tall + poster, via el
         // catalogo web en MotionArtworkCatalog) manda cuando Animated Art esta
         // encendido: es vertical nativo pensado para la Lock Screen, sin recortar
