@@ -650,13 +650,6 @@ enum ArtworkHybridV12 {
                 provisional: provisional,
                 stats: timing
             ))
-                confidence: vision.confidence,
-                reason: reason,
-                topSafeFadeFrac: topSafeFadeFrac,
-                hasTopTextOrFace: hasTopTextOrFace,
-                provisional: provisional,
-                stats: timing
-            ))
         }
 
         // Buscar → verificar lo que se cortaría → (si Vision halla algo nuevo en las
