@@ -63,13 +63,16 @@ public enum EqualizerPreset: String, CaseIterable, Identifiable, Sendable {
         case .trebleBooster: [0, 0, 0, 0, 0, 1, 2.5, 3.5, 4.5, 5.5]
         case .trebleReducer: [0, 0, 0, 0, 0, -1, -2.5, -3.5, -4.5, -5.5]
         case .vocalBooster: [-1.5, -3, -3, 1.5, 3.5, 3.5, 3, 1.5, 0, -1.5]
-        // Tus auriculares. QCY H3s: la curva de la comunidad que ya usaba mus (§81),
-        // recorta el grave abundante del H3s y abre el aire. Soundcore V20i [estimado]:
-        // auricular abierto de conduccion aerea, sin sello; el subgrave es debil por
-        // fisica, asi que nada de inflar 32-125 Hz (empuja el driver a distorsionar) y
-        // claridad en presencia/agudos. El preamp de `design` evita el clip digital.
-        case .qcyH3s: [-5, -4, -3, -2, -2, -3, 1, 1, 3, 4]
-        case .soundcoreV20i: [-1, 0, 2, 2, 1, 1, 2, 3, 4, 3]
+        // Tus auriculares (reafinados con simulacion RBJ exacta, §82.20: mucho
+        // mas graves y +3.1 dB de nivel medio en QCY / +1.0 dB en V20i sin
+        // recortar el preamp):
+        // QCY H3s [sellado, grave abundante = estimado]: empuje 64-125 con el
+        // barro 250-400 contenido (dip relativo -1) y presencia/aire sin que el
+        // pico de 4k cobre el preamp entero.
+        // Soundcore V20i [abierto sin sello = estimado]: nada de inflar 32/64
+        // (excursion sin retorno), calidez 125-250 y claridad plana 2-8k.
+        case .qcyH3s: [0, 2, 3, -1, 0, 0, 2, 3, 3, 3]
+        case .soundcoreV20i: [-2, -1, 3, 2, 1, 1, 2, 2, 2, 1]
         }
     }
 }

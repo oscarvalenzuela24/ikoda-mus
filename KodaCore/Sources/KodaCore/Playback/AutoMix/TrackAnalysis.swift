@@ -335,17 +335,32 @@ public nonisolated enum TrackAnalyzer {
             var flux: [Float] = []
             flux.reserveCapacity(samples.count / Self.hop)
             var start = 0
+            // Buffers reutilizados: el FFT por frame asignaba ~3 arrays de 1024
+            // (54k asignaciones por cancion). Mismo calculo, sin churn:
+            // |.|^2 -> sqrt -> x100 -> log(1+x) [== log1p anterior] -> resta -> max(0) -> suma.
+            var windowed = [Float](repeating: 0, count: n)
+            var reOut = [Float](repeating: 0, count: n)
+            var imOut = [Float](repeating: 0, count: n)
+            var power = [Float](repeating: 0, count: bins)
+            var diff = [Float](repeating: 0, count: bins)
+            var clipped = [Float](repeating: 0, count: bins)
+            let count = vDSP_Length(bins)
             while start + n <= samples.count {
-                let frame = vDSP.multiply(samples[start..<(start + n)], hann)
-                let (re, im) = dft.transform(real: frame, imaginary: zeros)
+                for k in 0..<n { windowed[k] = samples[start + k] * hann[k] }
+                _ = dft.transform(real: windowed, imaginary: zeros, realOut: &reOut, imaginaryOut: &imOut)
+                // power = re^2 + im^2 (vsq escribe; el primero piso, el segundo suma via temporal)
+                var imPower = [Float](repeating: 0, count: bins)
+                vDSP_vsq(reOut, 1, &power, 1, count)
+                vDSP_vsq(imOut, 1, &imPower, 1, count)
+                vDSP_vadd(power, 1, imPower, 1, &power, 1, count)
+                vDSP_vsqrt(power, 1, &magnitude, 1, count)
+                vDSP_vsmul(magnitude, 1, &magnitude, 1, 100, count)
+                vDSP_vlog(magnitude, 1, &magnitude, 1, count)
+                vDSP_vsub(magnitude, 1, previous, 1, &diff, 1, count)
+                vDSP_vclip(diff, 1, &clipped, 1, 0, .greatest, count)
                 var sum: Float = 0
-                for k in 1..<bins {
-                    // Log compression, so quiet attacks count, not only the loudest.
-                    let m = log1pf(100 * (re[k] * re[k] + im[k] * im[k]).squareRoot())
-                    magnitude[k] = m
-                    let rise = m - previous[k]
-                    if rise > 0 { sum += rise }
-                }
+                vDSP_sve(clipped, 1, &sum, count)
+                sum -= clipped[0] > 0 ? clipped[0] : 0
                 swap(&previous, &magnitude)
                 flux.append(sum)
                 start += Self.hop
