@@ -341,12 +341,10 @@ public nonisolated enum TrackAnalyzer {
             // (54k asignaciones por cancion). Mismo calculo, sin churn:
             // |.|^2 -> sqrt -> x100 -> log(1+x) [== log1p anterior] -> resta -> max(0) -> suma.
             var windowed = [Float](repeating: 0, count: n)
-            var reOut = [Float](repeating: 0, count: n)
-            var imOut = [Float](repeating: 0, count: n)
             var power = [Float](repeating: 0, count: bins)
             while start + n <= samples.count {
                 for k in 0..<n { windowed[k] = samples[start + k] * hann[k] }
-                _ = dft.transform(real: windowed, imaginary: zeros, realOut: &reOut, imaginaryOut: &imOut)
+                let (reOut, imOut) = dft.transform(real: windowed, imaginary: zeros)
                 // power = re^2 + im^2; magnitud log-comprimida; flujo positivo.
                 // (vDSP con punteros, como el resto del fichero: &array no vale aqui.)
                 power.withUnsafeMutableBufferPointer { pp in
@@ -450,16 +448,14 @@ public nonisolated enum TrackAnalyzer {
             values.withUnsafeBufferPointer { vDSP_meanv($0.baseAddress! + a, 1, &mean, vDSP_Length(b - a)) }
             guard mean > 0 else { return nil }
             var best: (score: Float, period: Double, phase: Double) = (-1, approx, 0)
-            // Puntero directo a los onsets: mismo recorrido que value(at:), sin
-            // llamada ni guardas por muestra (~6M taps por cancion en las rejillas).
-            let valuesPtr = UnsafeRawPointer(values).assumingMemoryBound(to: Float.self)
+            // Acceso directo por indice: mismo recorrido que value(at:), sin la
+            // llamada ni las guardas por muestra (~6M taps por cancion en las rejillas).
             func onsetAt(_ x: Double) -> Float {
                 guard x >= 0 else { return 0 }
                 let idx = Int(x)
                 guard idx + 1 < values.count else { return 0 }
                 let f = Float(x - Double(idx))
-                return valuesPtr.load(fromByteOffset: idx * MemoryLayout<Float>.stride, as: Float.self) * (1 - f)
-                    + valuesPtr.load(fromByteOffset: (idx + 1) * MemoryLayout<Float>.stride, as: Float.self) * f
+                return values[idx] * (1 - f) + values[idx + 1] * f
             }
             var scale = 1 - spread
             while scale <= 1 + spread {
