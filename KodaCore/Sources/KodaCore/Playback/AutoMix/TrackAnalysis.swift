@@ -344,25 +344,24 @@ public nonisolated enum TrackAnalyzer {
             var reOut = [Float](repeating: 0, count: n)
             var imOut = [Float](repeating: 0, count: n)
             var power = [Float](repeating: 0, count: bins)
-            var diff = [Float](repeating: 0, count: bins)
-            var clipped = [Float](repeating: 0, count: bins)
-            var imPower = [Float](repeating: 0, count: bins)
-            let count = vDSP_Length(bins)
             while start + n <= samples.count {
                 for k in 0..<n { windowed[k] = samples[start + k] * hann[k] }
                 _ = dft.transform(real: windowed, imaginary: zeros, realOut: &reOut, imaginaryOut: &imOut)
-                // power = re^2 + im^2 (vsq escribe; el primero piso, el segundo suma via temporal)
-                vDSP_vsq(reOut, 1, &power, 1, count)
-                vDSP_vsq(imOut, 1, &imPower, 1, count)
-                vDSP_vadd(power, 1, imPower, 1, &power, 1, count)
-                vDSP_vsqrt(power, 1, &magnitude, 1, count)
-                vDSP_vsmul(magnitude, 1, &magnitude, 1, 100, count)
-                vDSP_vlog(magnitude, 1, &magnitude, 1, count)
-                vDSP_vsub(magnitude, 1, previous, 1, &diff, 1, count)
-                vDSP_vclip(diff, 1, &clipped, 1, 0, .greatest, count)
+                // power = re^2 + im^2; magnitud log-comprimida; flujo positivo.
+                // (vDSP con punteros, como el resto del fichero: &array no vale aqui.)
+                power.withUnsafeMutableBufferPointer { pp in
+                    reOut.withUnsafeBufferPointer { rp in
+                        imOut.withUnsafeBufferPointer { ip in
+                            for k in 0..<bins { pp[k] = rp[k] * rp[k] + ip[k] * ip[k] }
+                        }
+                    }
+                }
+                for k in 0..<bins { magnitude[k] = log1pf(100 * power[k].squareRoot()) }
                 var sum: Float = 0
-                vDSP_sve(clipped, 1, &sum, count)
-                sum -= clipped[0] > 0 ? clipped[0] : 0
+                for k in 1..<bins {
+                    let rise = magnitude[k] - previous[k]
+                    if rise > 0 { sum += rise }
+                }
                 swap(&previous, &magnitude)
                 flux.append(sum)
                 start += Self.hop
