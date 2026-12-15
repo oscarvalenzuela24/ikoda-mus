@@ -62,6 +62,8 @@ struct ArtworkView: View {
                 return
             }
             let loaded = await ImagePipeline.shared.image(url, pixels: pixels)
+            // Una carga cancelada (la fila se reutilizo con otra URL) ya no pisa la portada nueva.
+            guard !Task.isCancelled else { return }
             withAnimation(.easeOut(duration: 0.2)) { image = loaded }
         }
         .accessibilityHidden(true)

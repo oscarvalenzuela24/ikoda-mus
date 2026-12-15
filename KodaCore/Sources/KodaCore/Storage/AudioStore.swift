@@ -67,8 +67,10 @@ public final class AudioStore: @unchecked Sendable {
         if let data = try? Data(contentsOf: indexFile),
            let saved = try? JSONDecoder().decode([Entry].self, from: data) {
             // A file that went missing holds nothing, whatever the index says.
+            // Una sola enumeracion en vez de un stat por entrada.
+            let present = Set((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [])
             for var entry in saved {
-                if !FileManager.default.fileExists(atPath: fileURL(entry.videoId).path) { entry.ranges = ByteRanges() }
+                if !present.contains(fileURL(entry.videoId).lastPathComponent) { entry.ranges = ByteRanges() }
                 entries[entry.videoId] = entry
             }
         }

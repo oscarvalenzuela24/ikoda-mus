@@ -12,7 +12,7 @@ import Vision
 /// One analysis for every output of an album cover (JPEG, video, Lock Screen preview).
 /// This type deliberately does not use a UI preference to decide whether cropping is safe.
 enum ArtworkHybridV12 {
-    static let revision = 15
+    static let revision = 16
 
     struct Decision {
         let useCrop: Bool
@@ -482,11 +482,11 @@ enum ArtworkHybridV12 {
         }
 
         // Portada con marco liso en los 4 lados (polaroid, borde blanco/negro de diseño):
-        // recortar solo laterales dejaría el marco cortado a la izquierda/derecha y
-        // intacto arriba/abajo. Siempre canvas ambiental con la portada íntegra.
+        // recorte CENTRADO a pantalla completa (pedido en dispositivo): el marco
+        // se recorta parejo; nunca el canvas ambiental con blur.
         if isFramed(raster) {
             return store(Decision(
-                useCrop: false, offX: centered.offX, offY: centered.offY,
+                useCrop: true, offX: centered.offX, offY: centered.offY,
                 anchorX: 0.5, anchorY: 0.5, zoom: 1,
                 confidence: 1, reason: "framed-cover"
             ))
@@ -496,7 +496,7 @@ enum ArtworkHybridV12 {
         // se prefiere la portada entera (más nítida) sobre el recorte.
         if min(sourceWidth, sourceHeight) < 420 {
             return store(Decision(
-                useCrop: false, offX: centered.offX, offY: centered.offY,
+                useCrop: true, offX: centered.offX, offY: centered.offY,
                 anchorX: 0.5, anchorY: 0.5, zoom: 1,
                 confidence: 1, reason: "low-resolution"
             ))
@@ -575,7 +575,7 @@ enum ArtworkHybridV12 {
         let totalEnergy = importance.reduce(0, +)
         guard totalEnergy.isFinite else {
             return store(Decision(
-                useCrop: false, offX: centered.offX, offY: centered.offY,
+                useCrop: true, offX: centered.offX, offY: centered.offY,
                 anchorX: 0.5, anchorY: 0.5, zoom: 1,
                 confidence: vision.confidence, reason: "invalid-map"
             ))

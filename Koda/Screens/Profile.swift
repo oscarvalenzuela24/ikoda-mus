@@ -30,12 +30,16 @@ final class ProfilePhotos {
     func setPhoto(_ data: Data?, for id: UUID) {
         guard let profile = roster.profile(id) else { return }
         let file = roster.photoFile(for: id)
-        guard let data, let squared = PlatformImages.squareJPEG(data, maxSide: 512) else {
+        guard data != nil else {
             try? FileManager.default.removeItem(at: file)
             roster.update(id) {
                 $0.picture = profile.accountPhoto != nil ? .account : .drawn
                 $0.photoVersion += 1
             }
+            return
+        }
+        guard let squared = PlatformImages.squareJPEG(data!, maxSide: 512) else {
+            // Foto nueva indescifrable: se conserva la anterior (antes se borraba).
             return
         }
         try? squared.write(to: file, options: .atomic)

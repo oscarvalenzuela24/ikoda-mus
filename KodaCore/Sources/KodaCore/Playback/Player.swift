@@ -215,6 +215,8 @@ public final class Player {
 
     /// Called when a song starts playing, for history.
     public var onSongStarted: ((Song) -> Void)?
+    /// Al reanudar la MISMA cancion ya reportada: solo pausa el video (sin re-contar la escucha).
+    public var onResume: (() -> Void)?
     /// Called every few seconds of actual sound with the seconds heard since the last call, for listening stats.
     public var onListened: ((Song, TimeInterval) -> Void)?
     /// The same two moments for one occurrence in the queue, so a song repeated is a new play: for scrobbling.
@@ -407,6 +409,7 @@ public final class Player {
     }
 
     public func resume() {
+        onResume?()
         // Puerta unica: ni el boton ni el sistema pueden despertar lo local
         // mientras una sesion externa/DJ manda (doble audio en la ventana de
         // arranque del DJ, cuando el handler aun no devuelve true por isActive).

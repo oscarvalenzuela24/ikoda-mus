@@ -200,13 +200,16 @@ final class AppModel {
             }
         })
         // Barrido de portadas persistidas huerfanas al arrancar (de descargas ya
-        // borradas o cuyo hook aterrizo tras el borrado): solo las de las guardadas.
-        let keepArtworkHashes = Set(downloads.songs.compactMap { $0.artwork.map { SmartCropLoader.hash(for: $0.url(pixels: 720)) } })
-        if !keepArtworkHashes.isEmpty || FileManager.default.fileExists(atPath: ImagePipeline.persistedDirectory.path) {
-            Task.detached(priority: .utility) {
-                await ImagePipeline.shared.sweepPersisted(keeping: keepArtworkHashes)
+        // borradas o cuyo hook aterrizo tras el borrado): hashes de las guardadas,
+        // calculado en el task (no en el arranque: un SHA por cancion en main).
+        let songsAtLaunch = downloads.songs
+        Task.detached(priority: .utility) {
+            let keepHashes = Set(songsAtLaunch.compactMap { $0.artwork.map { SmartCropLoader.hash(for: $0.url(pixels: 720)) } })
+            if !keepHashes.isEmpty || FileManager.default.fileExists(atPath: ImagePipeline.persistedDirectory.path) {
+                await ImagePipeline.shared.sweepPersisted(keeping: keepHashes)
             }
         }
+        player.onResume = { [weak videos] in videos?.pause() }
         player.onSongStarted = { [library, videos, weak spotifyDJController, weak externalController] song in
             // Koda suena: fuera cede la escena al momento (el DJ web para, y
             // la sesion externa se pausa en su dispositivo para no duplicar).
@@ -293,18 +296,16 @@ final class AppModel {
         // se persistiera nunca pasaron por el hook): filtrar las que no tienen
         // fichero y acotar a 20 por arranque; lo persistido sale del filtro, asi
         // que cada arranque avanza hasta cubrir la biblioteca sin machacar la red.
-        let downloadedArtworkSongs = Array(
-            downloads.songs.filter { song in
-                downloads.state(of: song) == .downloaded
-                    && (song.artwork.map { !ImagePipeline.hasPersisted(artwork: $0) } ?? false)
-            }
-            .prefix(20)
-        )
+        let downloadedArtworkSongs = downloadedSongs
         if !downloadedArtworkSongs.isEmpty {
             Task.detached(priority: .utility) {
-                for song in downloadedArtworkSongs {
-                    if let artwork = song.artwork {
+                // Filtrar por fichero ausente fuera del arranque (stat+hash por
+                // cancion): hasta 20 persistencias por arranque, progresivo.
+                var persisted = 0
+                for song in downloadedArtworkSongs where persisted < 20 {
+                    if let artwork = song.artwork, !ImagePipeline.hasPersisted(artwork: artwork) {
                         _ = await ImagePipeline.shared.persist(artwork: artwork)
+                        persisted += 1
                     }
                 }
             }

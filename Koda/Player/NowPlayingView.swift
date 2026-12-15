@@ -61,18 +61,9 @@ struct NowPlayingView: View {
     var body: some View {
         ZStack {
             MeshBackground(palette: extActive ? (external?.palette.palette ?? app.nowPlayingPalette.palette) : djActive ? (dj?.palette.palette ?? app.nowPlayingPalette.palette) : app.nowPlayingPalette.palette, isAnimating: (extActive ? (external?.isPaused == false) : djActive ? (dj?.isPaused == false) : player.wantsToPlay) && app.settings.animatesPlayerBackground)
-            if isWide, player.current != nil, !remoteActive {
-                SideMotionArt(song: player.current, isPlaying: player.wantsToPlay, beside: panel != .artwork) { hasTallArt = $0 }
-                    .opacity(showsMotionArt ? 1 : 0)
-                    .animation(.smooth(duration: 0.6), value: showsMotionArt)
-                    .animation(.smooth(duration: 0.45), value: panel)
-            }
-            if !isWide, player.current != nil, !remoteActive {
-                // Kept while lyrics or the queue are open, paused, so coming back doesn't load it again.
-                FullScreenMotionArt(song: player.current, isPlaying: player.wantsToPlay && panel == .artwork) { hasTallArt = $0 }
-                    .opacity(showsMotionArt ? 1 : 0)
-                    .animation(.smooth(duration: 0.6), value: showsMotionArt)
-            }
+            // Sin vistas tall en la app: AnimatedCover.find() ya no busca loops
+            // (el arte animado es solo de la Lock Screen), asi que SideMotionArt/
+            // FullScreenMotionArt quedaban montadas invisibles en cada pase.
             if isWide { wideLayout } else { tallLayout }
         }
         // Escape closes the player, in either layout, as it closes a full view anywhere on the Mac.

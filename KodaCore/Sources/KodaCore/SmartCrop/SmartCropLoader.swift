@@ -73,12 +73,12 @@ public enum SmartCropLoader {
     /// compartido entre llamantes simultaneos de la misma portada. Un clip
     /// marcado provisional (`.nv`: decidido sin Vision completo o en segundo
     /// plano) no se da por final: se regenera al pedirlo de nuevo.
-    public static func makeClips(image: UIImage, hash: String, directory: URL, allowBackground: Bool = false) async -> (square: URL?, tall: URL?) {
+    public static func makeClips(image: UIImage, hash: String, directory: URL, allowBackground: Bool = false, shape: MotionArtwork.Shape? = nil) async -> (square: URL?, tall: URL?) {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let squareURL = directory.appendingPathComponent("art-\(hash)_1x1v3.mp4")
-        let tallB = directory.appendingPathComponent("art-\(hash)_3x4v15b.mp4")
-        let tallA = directory.appendingPathComponent("art-\(hash)_3x4v15a.mp4")
-        let marker = directory.appendingPathComponent("art-\(hash)_3x4v15a.nv")
+        let tallB = directory.appendingPathComponent("art-\(hash)_3x4v16b.mp4")
+        let tallA = directory.appendingPathComponent("art-\(hash)_3x4v16a.mp4")
+        let marker = directory.appendingPathComponent("art-\(hash)_3x4v16a.nv")
         let fm = FileManager.default
         let exists = { (u: URL) in fm.fileExists(atPath: u.path) }
         // Final = existe y NO esta marcado provisional. El ambiental final
@@ -108,7 +108,7 @@ public enum SmartCropLoader {
             }
         }
         let result = await Task.detached(priority: .utility) {
-            ArtworkVideoMaker.makeClips(image: image, hash: hash, dir: directory, allowBackground: allowBackground)
+            ArtworkVideoMaker.makeClips(image: image, hash: hash, dir: directory, allowBackground: allowBackground, shape: shape)
             let tall = exists(tallB) ? tallB : (exists(tallA) ? tallA : nil)
             return (exists(squareURL) ? squareURL : nil, tall)
         }.value

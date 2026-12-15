@@ -57,8 +57,8 @@ final class SpotifyExternalSessionController {
     /// Generacion de sesión: lo en vuelo de una sesión anterior no pisa la nueva.
     private var sessionGeneration = 0
     private var adoptionInFlight = false
-    private var progressMs: Double = 0
-    private var fetchedAt: Date = .distantPast
+    @ObservationIgnored private var progressMs: Double = 0
+    @ObservationIgnored private var fetchedAt: Date = .distantPast
     private var emptyPolls = 0
     private var lastArtworkImage: PlatformImage?
 
@@ -280,8 +280,17 @@ final class SpotifyExternalSessionController {
         publishNowPlaying()
     }
 
-    private func publishNowPlaying() {
+    /// Huella de la ultima publicacion: sin cambios ni deriva >2s no se toca
+    /// el centro de Now Playing (IPC estatico por sondeo fuera).
+    private var publishedFingerprint: String?
+    private var publishedElapsed: Double = -99
+
+    private func publishNowPlaying(force: Bool = false) {
         guard isActive else { return }
+        let fingerprint = [trackId, stateTitle, stateArtist, albumTitle ?? "", String(durationMs), isPaused ? "1" : "0", artworkURL?.absoluteString ?? "", shuffleOn ? "1" : "0", repeatState].joined(separator: "|")
+        if !force, fingerprint == publishedFingerprint, abs(position() - publishedElapsed) < 2 { return }
+        publishedFingerprint = fingerprint
+        publishedElapsed = position()
         var info: [String: Any] = [:]
         info[MPMediaItemPropertyTitle] = stateTitle.isEmpty ? "Spotify" : stateTitle
         info[MPMediaItemPropertyArtist] = stateArtist

@@ -35,11 +35,11 @@ enum SmartCropFallback {
         let exists = { (name: String) in fm.fileExists(atPath: directory.appendingPathComponent(name).path) }
         switch shape {
         case .tall:
-            let anyTall = exists("art-\(hash)_3x4v15b.mp4")
-                ? directory.appendingPathComponent("art-\(hash)_3x4v15b.mp4")
-                : exists("art-\(hash)_3x4v15a.mp4") ? directory.appendingPathComponent("art-\(hash)_3x4v15a.mp4") : nil
+            let anyTall = exists("art-\(hash)_3x4v16b.mp4")
+                ? directory.appendingPathComponent("art-\(hash)_3x4v16b.mp4")
+                : exists("art-\(hash)_3x4v16a.mp4") ? directory.appendingPathComponent("art-\(hash)_3x4v16a.mp4") : nil
             guard let anyTall else { return nil }
-            let isFinal = !exists("art-\(hash)_3x4v15a.nv")
+            let isFinal = !exists("art-\(hash)_3x4v16a.nv")
             return isFinal || allowProvisional ? anyTall : nil
         default:
             return exists("art-\(hash)_1x1v3.mp4") ? directory.appendingPathComponent("art-\(hash)_1x1v3.mp4") : nil
@@ -54,12 +54,12 @@ enum SmartCropFallback {
         return file
     }
 
-    private static func clips(for song: Song, allowBackground: Bool = false) async -> Made? {
+    private static func clips(for song: Song, allowBackground: Bool = false, shape: MotionArtwork.Shape? = nil) async -> Made? {
         guard !song.isVideo, let artwork = song.artwork else { return nil }
         let url = artwork.url(pixels: 720)
         let hash = SmartCropLoader.hash(for: url)
         guard let image = await ImagePipeline.shared.image(url, pixels: 720) else { return nil }
-        let made = await SmartCropLoader.makeClips(image: image, hash: hash, directory: directory, allowBackground: allowBackground)
+        let made = await SmartCropLoader.makeClips(image: image, hash: hash, directory: directory, allowBackground: allowBackground, shape: shape)
         guard made.square != nil || made.tall != nil else { return nil }
         return Made(square: made.square, tall: made.tall, hash: hash, image: image)
     }
@@ -72,7 +72,7 @@ enum SmartCropFallback {
         guard !song.isVideo, let artwork = song.artwork else { return nil }
         let hash = SmartCropLoader.hash(for: artwork.url(pixels: 720))
         if let existing = existingClipFileTouched(for: shape, hash: hash, allowProvisional: SmartCropLoader.isBackgrounded) { return existing }
-        guard let made = await clips(for: song, allowBackground: allowBackground) else {
+        guard let made = await clips(for: song, allowBackground: allowBackground, shape: shape) else {
             // Generar fallo (sin fuente/red): lo que haya en disco, provisional
             // incluido, antes que un nil que cambie la preview a blur.
             return existingClipFileTouched(for: shape, hash: hash, allowProvisional: true)
@@ -102,11 +102,11 @@ enum SmartCropFallback {
         if shape == .tall {
             let fm = FileManager.default
             let existsMP4 = { (name: String) in fm.fileExists(atPath: dir.appendingPathComponent(name).path) }
-            let tallMP4 = existsMP4("art-\(hash)_3x4v15b.mp4") || existsMP4("art-\(hash)_3x4v15a.mp4")
-            let marker = existsMP4("art-\(hash)_3x4v15a.nv")
+            let tallMP4 = existsMP4("art-\(hash)_3x4v16b.mp4") || existsMP4("art-\(hash)_3x4v16a.mp4")
+            let marker = existsMP4("art-\(hash)_3x4v16a.nv")
             func existingJPEG() -> UIImage? {
                 for suffix in ["b", "a"] {
-                    let jpeg = dir.appendingPathComponent("art-\(hash)_tall15\(suffix).jpg")
+                    let jpeg = dir.appendingPathComponent("art-\(hash)_tall16\(suffix).jpg")
                     if let data = try? Data(contentsOf: jpeg), let image = UIImage(data: data) { return image }
                 }
                 return nil

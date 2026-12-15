@@ -14,7 +14,7 @@ import Vision
 // ni cambios de brillo, decisión de producto): el primer fotograma es el
 // lienzo y el bucle no salta. Se genera una vez por portada y se cachea:
 //   art-<hash>_1x1v3.mp4   (720x720, zoom suave histórico)
-//   art-<hash>_3x4v15a/b.mp4 (720x960, canvas ambiental / recorte seguro)
+//   art-<hash>_3x4v16a/b.mp4 (720x960, canvas ambiental / recorte seguro)
 
 enum ArtworkMode { case square, tall }
 
@@ -650,10 +650,11 @@ enum ArtworkComposer {
 }
 
 public enum ArtworkVideoMaker {
-    public static func makeClips(image: UIImage, hash: String, dir: URL, fullBleed: Bool = false, allowBackground: Bool = false, onTallDone: (() -> Void)? = nil) {
+    /// Forma pedida (nil = ambas, compatibilidad): el render solo genera esa.
+    public static func makeClips(image: UIImage, hash: String, dir: URL, fullBleed: Bool = false, allowBackground: Bool = false, onTallDone: (() -> Void)? = nil, shape: MotionArtwork.Shape? = nil) {
         let bgEntry = ArtworkComposer.isBackgrounded
         if bgEntry && !allowBackground { return }
-        let skipTallForBackground = bgEntry && FileManager.default.fileExists(atPath: dir.appendingPathComponent("art-\(hash)_3x4v15b.mp4").path) // _b final: no escribir un _a provisional al lado; el cuadrado si se rinde
+        let skipTallForBackground = bgEntry && FileManager.default.fileExists(atPath: dir.appendingPathComponent("art-\(hash)_3x4v16b.mp4").path) // _b final: no escribir un _a provisional al lado; el cuadrado si se rinde
         // El nombre lo decide la imagen QUE SE GENERA (resuelta), no la preferencia del llamador.
         let dec: ArtworkHybridV12.Decision?
         if let cg0 = ArtworkComposer.normalizedForDecision(image) {
@@ -661,18 +662,18 @@ public enum ArtworkVideoMaker {
         } else { dec = nil }
         let resolved = dec?.useCrop ?? fullBleed
         let provisionalDec = dec?.provisional ?? false
-        let tallURL = dir.appendingPathComponent("art-\(hash)_3x4v15\(resolved ? "b" : "a").mp4")
-        let tallJpegURL = dir.appendingPathComponent("art-\(hash)_tall15\(resolved ? "b" : "a").jpg")
-        if FileManager.default.fileExists(atPath: dir.appendingPathComponent("art-\(hash)_3x4v15a.nv").path) {
+        let tallURL = dir.appendingPathComponent("art-\(hash)_3x4v16\(resolved ? "b" : "a").mp4")
+        let tallJpegURL = dir.appendingPathComponent("art-\(hash)_tall16\(resolved ? "b" : "a").jpg")
+        if FileManager.default.fileExists(atPath: dir.appendingPathComponent("art-\(hash)_3x4v16a.nv").path) {
             // Finalizando una provisional: la geometria pudo cambiar con Vision
             // completo, asi que el render previo no vale como final.
             try? FileManager.default.removeItem(at: tallURL)
             try? FileManager.default.removeItem(at: tallJpegURL)
         }
-        let tallOk = skipTallForBackground ? true : render(image: image, size: CGSize(width: 720, height: 960), mode: .tall, fullBleed: resolved,
+        let tallOk = skipTallForBackground ? true : (shape == .square ? true : render(image: image, size: CGSize(width: 720, height: 960), mode: .tall, fullBleed: resolved,
                             allowBackground: allowBackground, out: tallURL, jpegOut: tallJpegURL, decision: dec)
         if tallOk && !skipTallForBackground {
-            let nvMarker = dir.appendingPathComponent("art-\(hash)_3x4v15a.nv")
+            let nvMarker = dir.appendingPathComponent("art-\(hash)_3x4v16a.nv")
             if provisionalDec || bgEntry || ArtworkComposer.isBackgrounded {
                 // Provisional: el clip se usa, pero se reevaluara con Vision
                 // completo (el loader no lo da por final mientras exista .nv).
@@ -680,16 +681,17 @@ public enum ArtworkVideoMaker {
             } else {
                 try? FileManager.default.removeItem(at: nvMarker)
                 if resolved {
-                    try? FileManager.default.removeItem(at: dir.appendingPathComponent("art-\(hash)_3x4v15a.mp4"))
-                    try? FileManager.default.removeItem(at: dir.appendingPathComponent("art-\(hash)_tall15a.jpg"))
+                    try? FileManager.default.removeItem(at: dir.appendingPathComponent("art-\(hash)_3x4v16a.mp4"))
+                    try? FileManager.default.removeItem(at: dir.appendingPathComponent("art-\(hash)_tall16a.jpg"))
                 } else {
-                    try? FileManager.default.removeItem(at: dir.appendingPathComponent("art-\(hash)_3x4v15b.mp4"))
-                    try? FileManager.default.removeItem(at: dir.appendingPathComponent("art-\(hash)_tall15b.jpg"))
+                    try? FileManager.default.removeItem(at: dir.appendingPathComponent("art-\(hash)_3x4v16b.mp4"))
+                    try? FileManager.default.removeItem(at: dir.appendingPathComponent("art-\(hash)_tall16b.jpg"))
                 }
             }
             onTallDone?()
         }
         if ArtworkComposer.isBackgrounded && !allowBackground { return }
+        if shape == .tall { return }
         _ = render(image: image, size: CGSize(width: 720, height: 720), mode: .square,
                    allowBackground: allowBackground, out: dir.appendingPathComponent("art-\(hash)_1x1v3.mp4"))
     }
@@ -700,12 +702,19 @@ public enum ArtworkVideoMaker {
     /// No codifica ni escribe .nv ni borra nada: el clip se genera despues por el camino de siempre.
     public static func makeTallJPEG(image: UIImage, hash: String, dir: URL, allowBackground: Bool = false) -> URL? {
         if ArtworkComposer.isBackgrounded && !allowBackground { return nil }
+        // En contexto provisional (background) la decision es ambiental por
+        // construccion (sufijo a): si ese JPEG ya existe, devolverlo sin
+        // re-analizar (en primer plano se analiza siempre: la decision puede ser _b).
+        if ArtworkComposer.isBackgrounded {
+            let existing = dir.appendingPathComponent("art-\(hash)_tall16a.jpg")
+            if FileManager.default.fileExists(atPath: existing.path) { return existing }
+        }
         let dec: ArtworkHybridV12.Decision?
         if let cg0 = ArtworkComposer.normalizedForDecision(image) {
             dec = ArtworkComposer.resolvedDecision(cg: cg0, preferFull: false)
         } else { dec = nil }
         let resolved = dec?.useCrop ?? false
-        let jpegURL = dir.appendingPathComponent("art-\(hash)_tall15\(resolved ? "b" : "a").jpg")
+        let jpegURL = dir.appendingPathComponent("art-\(hash)_tall16\(resolved ? "b" : "a").jpg")
         if FileManager.default.fileExists(atPath: jpegURL.path) { return jpegURL }
         guard let L = ArtworkComposer.layers(for: image, size: CGSize(width: 720, height: 960), soft: true, fullBleed: resolved, givenDecision: dec),
               let frame = ArtworkComposer.firstFrame(L, size: CGSize(width: 720, height: 960), mode: .tall),
