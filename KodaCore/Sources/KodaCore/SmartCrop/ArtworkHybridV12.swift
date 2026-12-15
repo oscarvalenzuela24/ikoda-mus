@@ -498,8 +498,8 @@ enum ArtworkHybridV12 {
         if isFramed(raster) {
             return store(Decision(
                 useCrop: true,
-                offX: Decision.centeredCrop(sourceWidth: sourceWidth, sourceHeight: sourceHeight, targetAspect: safeAspect).offX,
-                offY: Decision.centeredCrop(sourceWidth: sourceWidth, sourceHeight: sourceHeight, targetAspect: safeAspect).offY,
+                offX: Self.centeredCrop(sourceWidth: sourceWidth, sourceHeight: sourceHeight, targetAspect: safeAspect).offX,
+                offY: Self.centeredCrop(sourceWidth: sourceWidth, sourceHeight: sourceHeight, targetAspect: safeAspect).offY,
                 anchorX: 0.5, anchorY: 0.5, zoom: 1,
                 confidence: 1, reason: "framed-cover"
             ))
@@ -510,8 +510,8 @@ enum ArtworkHybridV12 {
         if min(sourceWidth, sourceHeight) < 420 {
             return store(Decision(
                 useCrop: true,
-                offX: Decision.centeredCrop(sourceWidth: sourceWidth, sourceHeight: sourceHeight, targetAspect: safeAspect).offX,
-                offY: Decision.centeredCrop(sourceWidth: sourceWidth, sourceHeight: sourceHeight, targetAspect: safeAspect).offY,
+                offX: Self.centeredCrop(sourceWidth: sourceWidth, sourceHeight: sourceHeight, targetAspect: safeAspect).offX,
+                offY: Self.centeredCrop(sourceWidth: sourceWidth, sourceHeight: sourceHeight, targetAspect: safeAspect).offY,
                 anchorX: 0.5, anchorY: 0.5, zoom: 1,
                 confidence: 1, reason: "low-resolution"
             ))
@@ -589,7 +589,7 @@ enum ArtworkHybridV12 {
 
         let totalEnergy = importance.reduce(0, +)
         guard totalEnergy.isFinite else {
-            let centeredCrop = Decision.centeredCrop(sourceWidth: sourceWidth, sourceHeight: sourceHeight, targetAspect: safeAspect)
+            let centeredCrop = Self.centeredCrop(sourceWidth: sourceWidth, sourceHeight: sourceHeight, targetAspect: safeAspect)
             return store(Decision(
                 useCrop: true, offX: centeredCrop.offX, offY: centeredCrop.offY,
                 anchorX: 0.5, anchorY: 0.5, zoom: 1,
@@ -638,7 +638,7 @@ enum ArtworkHybridV12 {
                 topSafeFadeFrac = 0.32
                 hasTopTextOrFace = false
             }
-            let centeredCrop = Decision.centeredCrop(sourceWidth: sourceWidth, sourceHeight: sourceHeight, targetAspect: safeAspect)
+            let centeredCrop = Self.centeredCrop(sourceWidth: sourceWidth, sourceHeight: sourceHeight, targetAspect: safeAspect)
             return store(Decision(
                 useCrop: true,
                 offX: centeredCrop.offX, offY: centeredCrop.offY,
