@@ -671,7 +671,7 @@ public enum ArtworkVideoMaker {
             try? FileManager.default.removeItem(at: tallJpegURL)
         }
         let tallOk = skipTallForBackground ? true : (shape == .square ? true : render(image: image, size: CGSize(width: 720, height: 960), mode: .tall, fullBleed: resolved,
-                            allowBackground: allowBackground, out: tallURL, jpegOut: tallJpegURL, decision: dec)
+                            allowBackground: allowBackground, out: tallURL, jpegOut: tallJpegURL, decision: dec))
         if tallOk && !skipTallForBackground {
             let nvMarker = dir.appendingPathComponent("art-\(hash)_3x4v16a.nv")
             if provisionalDec || bgEntry || ArtworkComposer.isBackgrounded {
