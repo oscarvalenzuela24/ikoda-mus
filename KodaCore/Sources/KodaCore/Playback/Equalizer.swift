@@ -5,7 +5,7 @@ import Foundation
 public enum EqualizerPreset: String, CaseIterable, Identifiable, Sendable {
     case off, acoustic, bassBooster, bassReducer, classical, dance, deep, electronic, hipHop, jazz, latin,
          loudness, lounge, piano, pop, rnb, rock, smallSpeakers, spokenWord, trebleBooster, trebleReducer, vocalBooster,
-         qcyH3s, soundcoreV20i
+         qcyH3s, soundcoreV20i, jetta2016
 
     public var id: Self { self }
 
@@ -35,6 +35,7 @@ public enum EqualizerPreset: String, CaseIterable, Identifiable, Sendable {
         case .vocalBooster: "Vocal Booster"
         case .qcyH3s: "QCY H3s"
         case .soundcoreV20i: "Soundcore V20i"
+        case .jetta2016: "Jetta 2016 (base)"
         }
     }
 
@@ -63,16 +64,22 @@ public enum EqualizerPreset: String, CaseIterable, Identifiable, Sendable {
         case .trebleBooster: [0, 0, 0, 0, 0, 1, 2.5, 3.5, 4.5, 5.5]
         case .trebleReducer: [0, 0, 0, 0, 0, -1, -2.5, -3.5, -4.5, -5.5]
         case .vocalBooster: [-1.5, -3, -3, 1.5, 3.5, 3.5, 3, 1.5, 0, -1.5]
-        // Tus auriculares (reafinados con simulacion RBJ exacta, §82.20: mucho
-        // mas graves y +3.1 dB de nivel medio en QCY / +1.0 dB en V20i sin
-        // recortar el preamp):
-        // QCY H3s [sellado, grave abundante = estimado]: empuje 64-125 con el
-        // barro 250-400 contenido (dip relativo -1) y presencia/aire sin que el
-        // pico de 4k cobre el preamp entero.
-        // Soundcore V20i [abierto sin sello = estimado]: nada de inflar 32/64
-        // (excursion sin retorno), calidez 125-250 y claridad plana 2-8k.
-        case .qcyH3s: [0, 2, 3, -1, 0, 0, 2, 3, 3, 3]
-        case .soundcoreV20i: [-2, -1, 3, 2, 1, 1, 2, 2, 2, 1]
+        // Tus auriculares + tu carro (reafinados con simulacion RBJ exacta y
+        // reviews medidas, §82.22; todo marcado estimado, sin mediciones propias):
+        // QCY H3s [sellado, graves punch con barro 200-400 y sibilancia ~2.7k
+        // segun reviews/AutoEq del H3]: graves 64 con cuerpo, dip anti-barro en
+        // 250, 1k de presencia y 2k abajo para la sibilancia, aire suave.
+        // Soundcore V20i [abierto sin sello; reseñas coinciden en calidez y
+        // medios-bajos al frente]: 125/250 mas contenidos que antes, presencia
+        // 2-3k arriba, sin inflar 32/64 (excursion sin retorno en abierto).
+        // Jetta 2016 base [MIB II de fabrica, woofers 6.5" de papel ~20W y
+        // tweeters en pilares, sin subwoofer = estimado por guias Crutchfield]:
+        // graves 32-125 para compensar puerta sin sub, medios limpios y agudos
+        // arriba para pelear contra ruido de ruta. Moderado para no distorsionar
+        // a volumen alto de fabrica.
+        case .qcyH3s: [0, 3, 1, -2, 0, 2, 0, 1, 2, 2]
+        case .soundcoreV20i: [-2, -1, 1, 0, 1, 2, 3, 2, 2, 1]
+        case .jetta2016: [2, 4, 3, 0, -1, -1, 1, 2, 3, 2]
         }
     }
 }
