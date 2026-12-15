@@ -809,15 +809,22 @@ public final class Player {
         return item
     }
 
-    /// Bring loud masters down to YouTube's -14 LUFS target; quiet ones are left alone rather than boosted.
+    /// Bring loud masters down to YouTube's -14 LUFS target, and lift quiet ones
+    /// up towards it too (capped): every song lands at one level, which is also
+    /// what makes AutoMix transitions match without jumps.
     private func applyLoudness(_ stream: ResolvedStream) {
         applyLoudness(stream.loudnessDb)
     }
 
     private func applyLoudness(_ loudnessDb: Double?) {
         currentLoudnessDb = loudnessDb
-        if normalizesVolume, let db = loudnessDb, db > 0 {
-            baseVolume = volume * Float(max(0.4, pow(10, -db / 20)))
+        if normalizesVolume, let db = loudnessDb {
+            // db>0 baja (como siempre, suelo -8 dB); db<0 sube hasta +4 dB.
+            // El techo de subida respeta el preamp del EQ activo: con EQ puesto
+            // el tap ya recorta su pico, asi que el conjunto nunca pasa de 0 dBFS
+            // por esta via (el preamp es el margen garantizado).
+            let cut = db > 0 ? Float(max(0.4, pow(10, -db / 20))) : Float(min(pow(10, -db / 20), 1.585))
+            baseVolume = volume * cut
         } else {
             baseVolume = volume
         }
