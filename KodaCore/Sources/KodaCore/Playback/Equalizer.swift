@@ -65,7 +65,7 @@ public enum EqualizerPreset: String, CaseIterable, Identifiable, Sendable {
         case .trebleReducer: [0, 0, 0, 0, 0, -1, -2.5, -3.5, -4.5, -5.5]
         case .vocalBooster: [-1.5, -3, -3, 1.5, 3.5, 3.5, 3, 1.5, 0, -1.5]
         // Tus auriculares + tu carro (reafinados con simulacion RBJ exacta y
-        // reviews medidas, §82.22; todo marcado estimado, sin mediciones propias):
+        // reviews medidas, §82.22-23; todo marcado estimado, sin mediciones propias):
         // QCY H3s [sellado, graves punch con barro 200-400 y sibilancia ~2.7k
         // segun reviews/AutoEq del H3]: graves 64 con cuerpo, dip anti-barro en
         // 250, 1k de presencia y 2k abajo para la sibilancia, aire suave.
@@ -77,9 +77,14 @@ public enum EqualizerPreset: String, CaseIterable, Identifiable, Sendable {
         // graves 32-125 para compensar puerta sin sub, medios limpios y agudos
         // arriba para pelear contra ruido de ruta. Moderado para no distorsionar
         // a volumen alto de fabrica.
+        // NOTA v3: el shelf de 32 Hz NUNCA va positivo fuerte en estos tres: el
+        // barrido de peakResponse lo castiga con un pico falso hacia 20 kHz y el
+        // preamp hunde todo -24 dB (asi sonaban bajisimos el V20i y el Jetta de
+        // la tanda anterior). Los graves viven en 64/125, que es donde el oido
+        // y las puertas si responden.
         case .qcyH3s: [0, 3, 1, -2, 0, 2, 0, 1, 2, 2]
         case .soundcoreV20i: [-2, -1, 1, 0, 1, 2, 3, 2, 2, 1]
-        case .jetta2016: [2, 4, 3, 0, -1, -1, 1, 2, 3, 2]
+        case .jetta2016: [0, 1, 3, 0, -1, -1, 1, 2, 3, 2]
         }
     }
 }
