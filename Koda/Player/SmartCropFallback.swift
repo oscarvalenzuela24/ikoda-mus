@@ -90,6 +90,23 @@ enum SmartCropFallback {
     static func lockArtwork(for song: Song) -> [String: MPMediaItemAnimatedArtwork] {
         guard !song.isVideo, let artwork = song.artwork else { return [:] }
         let hash = SmartCropLoader.hash(for: artwork.url(pixels: 720))
+        // Finalizar el provisional ambiental en primer plano al registrar (con
+        // fuente local, sin red): sin esto el _a con blur se servia para siempre
+        // si el unico pedido era el de la Lock en segundo plano. En segundo
+        // plano no se toca (el motor sigue provisional a proposito); el sistema
+        // seguira pidiendo los handlers y ahi manda la generacion normal.
+        if !SmartCropLoader.isBackgrounded {
+            let fm = FileManager.default
+            let dir = directory
+            let hasProvisional = fm.fileExists(atPath: dir.appendingPathComponent("art-\(hash)_3x4v16a.nv").path)
+                && (fm.fileExists(atPath: dir.appendingPathComponent("art-\(hash)_3x4v16a.mp4").path)
+                    || fm.fileExists(atPath: dir.appendingPathComponent("art-\(hash)_3x4v16b.mp4").path))
+            if hasProvisional, ImagePipeline.hasPersisted(artwork: artwork) {
+                Task.detached(priority: .utility) {
+                    _ = await clips(for: song, allowBackground: false, shape: .tall)
+                }
+            }
+        }
         return [
             MPNowPlayingInfoProperty1x1AnimatedArtwork: makeLazy(id: "smartcrop-\(hash)-square", song: song, shape: .square, hash: hash),
             MPNowPlayingInfoProperty3x4AnimatedArtwork: makeLazy(id: "smartcrop-\(hash)-tall", song: song, shape: .tall, hash: hash),

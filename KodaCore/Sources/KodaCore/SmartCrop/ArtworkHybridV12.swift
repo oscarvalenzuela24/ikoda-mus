@@ -60,6 +60,17 @@ enum ArtworkHybridV12 {
         }
     }
 
+    /// Recorte centrado a pantalla completa: el respaldo cuando la ventana
+    /// inteligente no pasa la verificacion. Nunca el album entero con blur.
+    static func centeredCrop(sourceWidth: CGFloat, sourceHeight: CGFloat, targetAspect: CGFloat) -> Decision {
+        let cropWidth = min(sourceWidth, sourceHeight * targetAspect)
+        let cropHeight = min(sourceHeight, sourceWidth / targetAspect)
+        return Decision(useCrop: true,
+                        offX: max(0, (sourceWidth - cropWidth) * 0.5),
+                        offY: max(0, (sourceHeight - cropHeight) * 0.5),
+                        anchorX: 0.5, anchorY: 0.5, zoom: 1, confidence: 0, reason: "centered-fallback")
+    }
+
     private enum RegionKind {
         case face
         case text
@@ -486,7 +497,9 @@ enum ArtworkHybridV12 {
         // se recorta parejo; nunca el canvas ambiental con blur.
         if isFramed(raster) {
             return store(Decision(
-                useCrop: true, offX: centered.offX, offY: centered.offY,
+                useCrop: true,
+                offX: Decision.centeredCrop(sourceWidth: sourceWidth, sourceHeight: sourceHeight, targetAspect: safeAspect).offX,
+                offY: Decision.centeredCrop(sourceWidth: sourceWidth, sourceHeight: sourceHeight, targetAspect: safeAspect).offY,
                 anchorX: 0.5, anchorY: 0.5, zoom: 1,
                 confidence: 1, reason: "framed-cover"
             ))
@@ -496,7 +509,9 @@ enum ArtworkHybridV12 {
         // se prefiere la portada entera (más nítida) sobre el recorte.
         if min(sourceWidth, sourceHeight) < 420 {
             return store(Decision(
-                useCrop: true, offX: centered.offX, offY: centered.offY,
+                useCrop: true,
+                offX: Decision.centeredCrop(sourceWidth: sourceWidth, sourceHeight: sourceHeight, targetAspect: safeAspect).offX,
+                offY: Decision.centeredCrop(sourceWidth: sourceWidth, sourceHeight: sourceHeight, targetAspect: safeAspect).offY,
                 anchorX: 0.5, anchorY: 0.5, zoom: 1,
                 confidence: 1, reason: "low-resolution"
             ))
@@ -574,8 +589,9 @@ enum ArtworkHybridV12 {
 
         let totalEnergy = importance.reduce(0, +)
         guard totalEnergy.isFinite else {
+            let centeredCrop = Decision.centeredCrop(sourceWidth: sourceWidth, sourceHeight: sourceHeight, targetAspect: safeAspect)
             return store(Decision(
-                useCrop: true, offX: centered.offX, offY: centered.offY,
+                useCrop: true, offX: centeredCrop.offX, offY: centeredCrop.offY,
                 anchorX: 0.5, anchorY: 0.5, zoom: 1,
                 confidence: vision.confidence, reason: "invalid-map"
             ))
@@ -622,10 +638,18 @@ enum ArtworkHybridV12 {
                 topSafeFadeFrac = 0.32
                 hasTopTextOrFace = false
             }
+            let centeredCrop = Decision.centeredCrop(sourceWidth: sourceWidth, sourceHeight: sourceHeight, targetAspect: safeAspect)
             return store(Decision(
                 useCrop: true,
-                offX: centered.offX, offY: centered.offY,
+                offX: centeredCrop.offX, offY: centeredCrop.offY,
                 anchorX: 0.5, anchorY: 0.5, zoom: 1,
+                confidence: vision.confidence,
+                reason: reason,
+                topSafeFadeFrac: topSafeFadeFrac,
+                hasTopTextOrFace: hasTopTextOrFace,
+                provisional: provisional,
+                stats: timing
+            ))
                 confidence: vision.confidence,
                 reason: reason,
                 topSafeFadeFrac: topSafeFadeFrac,
