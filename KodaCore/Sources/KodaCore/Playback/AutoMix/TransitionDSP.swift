@@ -315,7 +315,7 @@ final class TransitionDSP: @unchecked Sendable {
     /// Runs the equalizer's sections over the block in place. The curve is redesigned only when
     /// it or the sample rate changed; the filters keep their state across a change, so moving
     /// between presets mid-song doesn't click.
-    private func applyEqualizer(_ buffers: [UnsafeMutableBufferPointer<Float>], frames: Int) {
+    private func applyEqualizer(_ buffers: [UnsafeMutableBufferPointer<Float>], strides: [Int], frames: Int) {
         if let fresh = Self.equalizerGains.withLockIfAvailable({ $0.version == equalizerVersion ? nil : $0 }), let fresh {
             equalizerVersion = fresh.version
             equalizer = Equalizer.design(fresh.gains, sampleRate: sampleRate)
