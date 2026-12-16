@@ -293,7 +293,8 @@ enum LockScreenAnimatedArt {
                     // §82.32: un loop ya guardado tambien habilita la forma (el
                     // sistema muestra el video; y previewImage ya intentó sacar
                     // su primer fotograma como poster).
-                    if poster != nil || await app.motionArtwork.hasKeptLoop(covers, shape: shape) {
+                    let hasLoop = await app.motionArtwork.hasKeptLoop(covers, shape: shape)
+                    if poster != nil || hasLoop {
                         let stamp = await app.motionArtwork.assetStamp(covers, shape: shape)
                         out[key] = make(covers, shape: shape, stamp: stamp, motion: app.motionArtwork, allowsCellular: setting.allowsCellular)
                         sources.append("apple-\(shape.rawValue)")
