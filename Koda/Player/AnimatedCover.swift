@@ -289,6 +289,15 @@ enum LockScreenAnimatedArt {
                 for (shape, key) in [(MotionArtwork.Shape.square, MPNowPlayingInfoProperty1x1AnimatedArtwork),
                                      (MotionArtwork.Shape.tall, MPNowPlayingInfoProperty3x4AnimatedArtwork)] {
                     guard covers.masters[shape] != nil else { continue }
+                    // El loop se calienta SIEMPRE que hay master (§82.33), tambien
+                    // si la puerta del poster falla ahora: sin esto, las formas sin
+                    // template de preview nunca descargaban el loop y su primer
+                    // fotograma jamas podia rescatarlas en los reintentos.
+                    let warmingMotion = app.motionArtwork
+                    let warmingCellular = setting.allowsCellular
+                    Task.detached(priority: .utility) {
+                        _ = await warmingMotion.loop(covers, shape: shape, pixels: 1080, allowsCellular: warmingCellular)
+                    }
                     let poster = await app.motionArtwork.previewImage(covers, shape: shape, pixels: 720, allowsCellular: setting.allowsCellular)
                     // §82.32: un loop ya guardado tambien habilita la forma (el
                     // sistema muestra el video; y previewImage ya intentó sacar
@@ -298,14 +307,6 @@ enum LockScreenAnimatedArt {
                         let stamp = await app.motionArtwork.assetStamp(covers, shape: shape)
                         out[key] = make(covers, shape: shape, stamp: stamp, motion: app.motionArtwork, allowsCellular: setting.allowsCellular)
                         sources.append("apple-\(shape.rawValue)")
-                        // El loop se calienta AHORA en primer plano (§82.32): si el
-                        // sistema lo pide bloqueado, que encuentre el fichero en
-                        // disco y no dispare la descarga completa en el handler.
-                        let motion = app.motionArtwork
-                        let allowsCellular = setting.allowsCellular
-                        Task.detached(priority: .utility) {
-                            _ = await motion.loop(covers, shape: shape, pixels: 1080, allowsCellular: allowsCellular)
-                        }
                     } else {
                         applePending = true
                     }

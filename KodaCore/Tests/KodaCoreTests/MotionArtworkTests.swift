@@ -57,6 +57,16 @@ import Testing
         #expect(padded?.albumID == "1752214909")
     }
 
+    @Test func looseStageFindsTheOnlyMotionAlbumWithoutAlbumMetadata() throws {
+        // Sin album (finder sin enlazarlo): titulo+artista+duracion emparejan en
+        // varias versiones, pero solo la del album Short n' Sweet publica motion
+        // art — candidato unico con masters (§82.33). El single no presta su cover.
+        let loose = MotionArtworkCatalog.coversLoose(in: try search(), for: song("Espresso", album: nil))
+        #expect(loose?.albumID == "1752214909")
+        // Con otro artista no hay candidato alguno: nada que prestar.
+        #expect(MotionArtworkCatalog.coversLoose(in: try search(), for: song("Espresso", artist: "Vitamin String Quartet", album: nil)) == nil)
+    }
+
     @Test func curlyAndStraightApostrophesAgree() throws {
         let covers = MotionArtworkCatalog.covers(in: try search(), for: song("Tears", album: "Man's Best Friend", duration: 160))
         #expect(covers?.albumID == "1819861154")
@@ -92,6 +102,7 @@ import Testing
         // §82.32: upload decorations and nested edition+single suffixes.
         #expect(MotionArtworkCatalog.title("Song (Official Audio)") == "song")
         #expect(MotionArtworkCatalog.album("X - Single (Deluxe)") == "x")
+        #expect(MotionArtworkCatalog.album("X (Edición Deluxe)") == "x")
         #expect(MotionArtworkCatalog.normalized("Man’s Best Friend") == "man s best friend")
     }
 

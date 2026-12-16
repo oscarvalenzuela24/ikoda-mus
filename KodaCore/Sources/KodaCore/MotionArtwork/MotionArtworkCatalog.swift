@@ -41,21 +41,30 @@ public enum MotionArtworkCatalog {
 
     /// The catalogue search for a song. YouTube Music's album names come from the same
     /// distributors as Apple's, so title, artist and album together pin the release.
-    static func searchURL(for song: Song) -> URL? {
+    static func searchURL(for song: Song, storefront: String = "us") -> URL? {
         let artist = song.artists.first?.name ?? song.artistLine
-        return searchURL(term: "\(song.title) \(artist)", limit: 10)
+        return searchURL(term: "\(song.title) \(artist)", limit: 10, storefront: storefront)
     }
 
     /// Stage 2 (auditoría §82.31): when the plain title+artist search matched nothing,
     /// the album in the term disambiguates generic titles and deeper ranking; the
     /// matching stays exactly as strict, this only widens recall.
-    static func albumSearchURL(for song: Song) -> URL? {
+    static func albumSearchURL(for song: Song, storefront: String = "us") -> URL? {
         let artist = song.artists.first?.name ?? song.artistLine
-        return searchURL(term: "\(song.title) \(artist) \(song.album?.title ?? "")", limit: 25)
+        return searchURL(term: "\(song.title) \(artist) \(song.album?.title ?? "")", limit: 50, storefront: storefront)
     }
 
-    private static func searchURL(term: String, limit: Int) -> URL? {
-        var components = URLComponents(string: "https://amp-api-edge.music.apple.com/v1/catalog/us/search")
+    /// The device's own storefront (§82.33): some albums are named (or only exist) in
+    /// the regional catalogue, never matching in `us`. Two letters only ("419" and
+    /// friends are not storefronts); the `us` stages always run first.
+    static func deviceStorefront() -> String? {
+        guard let region = Locale.current.region?.identifier.lowercased(),
+              region.count == 2, region.allSatisfy({ $0.isLetter }) else { return nil }
+        return region == "us" ? nil : region
+    }
+
+    private static func searchURL(term: String, limit: Int, storefront: String) -> URL? {
+        var components = URLComponents(string: "https://amp-api-edge.music.apple.com/v1/catalog/\(storefront)/search")
         components?.queryItems = [
             URLQueryItem(name: "term", value: term),
             URLQueryItem(name: "types", value: "songs"),
@@ -74,7 +83,13 @@ public enum MotionArtworkCatalog {
     /// of an album (OMV/ASV rows in queues) counts (§82.32): the cover is the album's.
     static func isLookable(_ song: Song) -> Bool {
         guard let album = song.album?.title, !normalized(album).isEmpty else { return false }
-        return !normalized(song.title).isEmpty && !normalized(song.artistLine).isEmpty
+        return isSearchable(song)
+    }
+
+    /// Title+artist present (album may be missing): enough to enter the loose stage
+    /// (§82.33) when the finder could not name the album.
+    static func isSearchable(_ song: Song) -> Bool {
+        !normalized(song.title).isEmpty && !normalized(song.artistLine).isEmpty
     }
 
     /// The animated covers of the album the playing song is on, or nil when the catalogue
@@ -100,30 +115,62 @@ public enum MotionArtworkCatalog {
             guard let id = result["id"].string else { continue }
             let entry = songs[id]
             guard matches(song, entry["attributes"], tolerance: tolerance),
-                  let albumID = entry["relationships"]["albums"]["data"][0]["id"].string else { continue }
-            let video = albums[albumID]["attributes"]["editorialVideo"]
-            var masters: [Shape: URL] = [:]
-            var previews: [Shape: String] = [:]
-            for (shape, keys) in [(Shape.square, ["motionDetailSquare", "motionSquareVideo1x1"]),
-                                  (Shape.tall, ["motionDetailTall", "motionTallVideo3x4"])] {
-                // Master and poster independently (§82.32): one key may carry the
-                // video without a previewFrame while the other carries both.
-                for key in keys {
-                    if masters[shape] == nil,
-                       let url = video[key]["video"].string.flatMap(URL.init(string:)), isMediaURL(url) {
-                        masters[shape] = url
-                    }
-                    if previews[shape] == nil {
-                        previews[shape] = video[key]["previewFrame"]["url"].string
-                    }
-                }
-            }
-            // Con tall basta: hay albumes cuyo editorialVideo solo trae la
-            // variante vertical (2:3). Exigir cuadrado descartaba esos covers
-            // y la Lock caia al Smart Crop pese a que Apple si tenia arte.
-            if masters[.square] != nil || masters[.tall] != nil { return Covers(albumID: albumID, masters: masters, previews: previews) }
+                  let covers = buildCovers(entry: entry, albums: albums) else { continue }
+            return covers
         }
         return nil
+    }
+
+    /// The covers of a matched catalogue entry's album, or nil when its editorialVideo
+    /// carries no usable master. Master and poster are looked up independently
+    /// (§82.32): one key may carry the video without a previewFrame while the other
+    /// carries both. Con tall basta (§82.30): hay albumes cuyo editorialVideo solo
+    /// trae la variante vertical.
+    private static func buildCovers(entry: JSON, albums: JSON) -> Covers? {
+        guard let albumID = entry["relationships"]["albums"]["data"][0]["id"].string else { return nil }
+        let video = albums[albumID]["attributes"]["editorialVideo"]
+        var masters: [Shape: URL] = [:]
+        var previews: [Shape: String] = [:]
+        for (shape, keys) in [(Shape.square, ["motionDetailSquare", "motionSquareVideo1x1"]),
+                              (Shape.tall, ["motionDetailTall", "motionTallVideo3x4"])] {
+            for key in keys {
+                if masters[shape] == nil,
+                   let url = video[key]["video"].string.flatMap(URL.init(string:)), isMediaURL(url) {
+                    masters[shape] = url
+                }
+                if previews[shape] == nil {
+                    previews[shape] = video[key]["previewFrame"]["url"].string
+                }
+            }
+        }
+        guard masters[.square] != nil || masters[.tall] != nil else { return nil }
+        return Covers(albumID: albumID, masters: masters, previews: previews)
+    }
+
+    /// Loose stage (§82.33) for songs whose album metadata is missing and could not be
+    /// found: title+artist (and duration ±8 s when both sides have one) must agree —
+    /// the album check is dropped because it is unknown, not because it disagreed.
+    /// Accepted ONLY when exactly one album among the matches publishes motion art:
+    /// with the album name unknown, uniqueness is what keeps another album's cover
+    /// from being lent to this song.
+    static func coversLoose(in json: JSON, for song: Song) -> Covers? {
+        guard isSearchable(song) else { return nil }
+        let songs = json["resources"]["songs"]
+        let albums = json["resources"]["albums"]
+        var found: [String: Covers] = [:]
+        for result in json["results"]["songs"]["data"].array {
+            guard let id = result["id"].string else { continue }
+            let candidate = songs[id]["attributes"]
+            guard artistMatches(song, candidate["artistName"].string ?? ""),
+                  title(song.title) == title(candidate["name"].string ?? "") else { continue }
+            if let duration = song.duration, duration > 0,
+               let millis = candidate["durationInMillis"].double, millis > 0,
+               abs(duration - millis / 1000) > 8 { continue }
+            guard let covers = buildCovers(entry: songs[id], albums: albums) else { continue }
+            found[covers.albumID] = covers
+        }
+        guard found.count == 1 else { return nil }
+        return found.values.first
     }
 
     /// Whether ANY result is this recording (relaxed pass): the recording was found but
@@ -218,7 +265,7 @@ public enum MotionArtworkCatalog {
         var stripped = value
         for _ in 0..<2 {
             stripped = stripped
-                .replacingOccurrences(of: #"\s*[\(\[][^\)\]]*(?:edition|deluxe|special|expanded|anniversary|remaster|collector|clean|explicit|version|single|ep|soundtrack)[^\)\]]*[\)\]]\s*$"#,
+                .replacingOccurrences(of: #"\s*[\(\[][^\)\]]*(?:edition|edici[oó]n|deluxe|special|expanded|anniversary|remaster|remasterizad[oa]|collector|clean|explicit|version|versi[oó]n|single|ep|soundtrack)[^\)\]]*[\)\]]\s*$"#,
                                       with: "", options: [.regularExpression, .caseInsensitive])
                 .replacingOccurrences(of: #"\s+-\s+(?:Single|EP)\s*$"#, with: "", options: [.regularExpression, .caseInsensitive])
         }
@@ -253,7 +300,10 @@ public enum MotionArtworkCatalog {
                       let url = URL(string: line, relativeTo: master)?.absoluteURL, isMediaURL(url) else { continue }
                 let codecs = (a["CODECS"] ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
                 let hevc = codecs.contains { $0.hasPrefix("hvc1.") || $0.hasPrefix("hev1.") }
-                guard hevc || codecs.contains(where: { $0.hasPrefix("avc1.") }) else { continue }
+                // §82.33: avc3/hvc3 and codec-less rungs count too (any avc/hvc/hev
+                // family, or no CODECS attr) — dropping them left whole albums
+                // with no usable rung while the ladder had plenty.
+                guard codecs.isEmpty || codecs.contains(where: { $0.hasPrefix("avc") || $0.hasPrefix("hvc") || $0.hasPrefix("hev") }) else { continue }
                 // Every cover probed is SDR; anything else would need the whole surface to change.
                 if let range = a["VIDEO-RANGE"], range != "SDR" { continue }
                 variants.append(Variant(url: url, width: size[0], height: size[1], bandwidth: bandwidth, hevc: hevc))

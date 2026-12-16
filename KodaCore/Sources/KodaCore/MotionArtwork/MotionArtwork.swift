@@ -138,7 +138,9 @@ public actor MotionArtwork {
                 return .none
             }
         }
-        guard MotionArtworkCatalog.isLookable(song) else { return .retry }
+        // Sin album (ni resoluble por el finder) aun se busca (§82.33): la etapa
+        // suelta empareja por titulo+artista+duracion con album unico con motion.
+        guard MotionArtworkCatalog.isSearchable(song) else { return .retry }
         if let running = inFlight[song.id] { return await running.value }
         let task = Task { await lookUp(song, session: allowsCellular ? anyNetwork : unmetered) }
         inFlight[song.id] = task
@@ -207,14 +209,36 @@ public actor MotionArtwork {
         // Stage 1: title + artist. Stage 2 (§82.31): album in the term, wider limit.
         // §82.32: stage 2 runs whenever stage 1 found no covers — a stage-1 match on
         // the motionless single must not short-circuit the motion album at rank 11+.
-        // Definitive only after BOTH stages matched something without motion art.
+        // §82.33: then the device's own storefront (same two stages), for albums
+        // named or only present regionally. Definitive only when stages matched
+        // something without motion art. Last, the loose stage for album-less songs.
+        var stages = [MotionArtworkCatalog.searchURL(for: song), MotionArtworkCatalog.albumSearchURL(for: song)]
+        if let region = MotionArtworkCatalog.deviceStorefront() {
+            stages.append(MotionArtworkCatalog.searchURL(for: song, storefront: region))
+            stages.append(MotionArtworkCatalog.albumSearchURL(for: song, storefront: region))
+        }
         var matched = false
-        for url in [MotionArtworkCatalog.searchURL(for: song), MotionArtworkCatalog.albumSearchURL(for: song)] {
+        for url in stages {
             guard let url else { continue }
             switch await catalogue(url, session: session) {
             case .json(let json):
                 if let covers = MotionArtworkCatalog.covers(in: json, for: song) { return .found(covers) }
                 if MotionArtworkCatalog.hasMatch(in: json, for: song) { matched = true }
+            case .notNow:
+                return .retry
+            case .failed(let retryAfter):
+                quietUntil = .now + Self.quiet(retryAfter)
+                return .retry
+            }
+        }
+        if !matched, MotionArtworkCatalog.normalized(song.album?.title ?? "").isEmpty,
+           let url = MotionArtworkCatalog.searchURL(for: song) {
+            switch await catalogue(url, session: session) {
+            case .json(let json):
+                if let covers = MotionArtworkCatalog.coversLoose(in: json, for: song) {
+                    AutoMixLog.note("lock-art loose-found title=\(song.title) album=\(covers.albumID)")
+                    return .found(covers)
+                }
             case .notNow:
                 return .retry
             case .failed(let retryAfter):
@@ -415,30 +439,77 @@ public actor MotionArtwork {
                 return nil
             }
             let (media, _) = try await session.data(from: variant.url)
-            guard let file = MotionArtworkCatalog.singleFile(media: variant.url, playlist: String(decoding: media, as: UTF8.self)) else {
-                log.error("Animated cover isn't one file; keeping the still cover")
-                return nil
-            }
-            let (temporary, response) = try await session.download(from: file)
-            defer { try? FileManager.default.removeItem(at: temporary) }
-            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            let size = (try? temporary.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-            // The largest rung taken is about 25 MB; anything far past that isn't a cover.
-            guard (200..<300).contains(status), size > 0, size < 48 << 20 else {
-                log.error("Animated cover download answered HTTP \(status), \(size) bytes")
-                return nil
-            }
+            let mediaText = String(decoding: media, as: UTF8.self)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let destination = directory.appending(path: "\(albumID)-\(shape.rawValue)-\(variant.width).mp4")
+            // The largest rung taken is about 25 MB; anything far past that isn't a cover.
+            if let file = MotionArtworkCatalog.singleFile(media: variant.url, playlist: mediaText) {
+                let (temporary, response) = try await session.download(from: file)
+                defer { try? FileManager.default.removeItem(at: temporary) }
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                let size = (try? temporary.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                guard (200..<300).contains(status), size > 0, size < 48 << 20 else {
+                    log.error("Animated cover download answered HTTP \(status), \(size) bytes")
+                    return nil
+                }
+                try? FileManager.default.removeItem(at: destination)
+                try FileManager.default.moveItem(at: temporary, to: destination)
+                log.info("Kept a \(variant.width)px \(shape.rawValue, privacy: .public) loop, \(size) bytes")
+                trim()
+                return destination
+            }
+            // §82.33: segmented ladder (init + media segments) — concatenated in
+            // playlist order they are one playable fragmented MP4. Some albums'
+            // editorialVideo moved to segmented encodes; singleFile alone lost them.
+            guard let stitched = try? await stitch(variant.url, playlist: mediaText, session: session) else {
+                log.error("Animated cover isn't one file and segments did not stitch; keeping the still cover")
+                return nil
+            }
+            defer { try? FileManager.default.removeItem(at: stitched) }
+            let size = (try? stitched.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            guard size > 0, size < 48 << 20 else { return nil }
             try? FileManager.default.removeItem(at: destination)
-            try FileManager.default.moveItem(at: temporary, to: destination)
-            log.info("Kept a \(variant.width)px \(shape.rawValue, privacy: .public) loop, \(size) bytes")
+            try FileManager.default.moveItem(at: stitched, to: destination)
+            log.info("Stitched a \(variant.width)px \(shape.rawValue, privacy: .public) loop, \(size) bytes")
             trim()
             return destination
         } catch {
             _ = failure(error, while: "downloading a loop")
             return nil
         }
+    }
+
+    /// Downloads a segmented ladder's init + media segments in playlist order and
+    /// concatenates them into one file (§82.33). Same size cap as the single-file path.
+    private func stitch(_ media: URL, playlist: String, session: URLSession) async throws -> URL {
+        var parts: [URL] = []
+        for raw in playlist.split(whereSeparator: \.isNewline) {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("#EXT-X-MAP:") {
+                if let uri = line.split(separator: "\"").dropFirst().first.map(String.init),
+                   let url = URL(string: uri, relativeTo: media)?.absoluteURL, MotionArtworkCatalog.isMediaURL(url) {
+                    parts.append(url)
+                }
+            } else if !line.isEmpty, !line.hasPrefix("#") {
+                if let url = URL(string: line, relativeTo: media)?.absoluteURL, MotionArtworkCatalog.isMediaURL(url) {
+                    parts.append(url)
+                }
+            }
+        }
+        guard !parts.isEmpty else { throw URLError(.badServerResponse) }
+        let temporary = directory.appending(path: "stitch-\(UUID().uuidString).mp4")
+        FileManager.default.createFile(atPath: temporary.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: temporary)
+        defer { try? handle.close() }
+        var total = 0
+        for part in parts {
+            let (data, response) = try await session.data(from: part)
+            guard (200..<300).contains((response as? HTTPURLResponse)?.statusCode ?? 0) else { throw URLError(.badServerResponse) }
+            total += data.count
+            guard total < 48 << 20 else { throw URLError(.badServerResponse) }
+            try handle.write(contentsOf: data)
+        }
+        return temporary
     }
 
     // MARK: The still frame
