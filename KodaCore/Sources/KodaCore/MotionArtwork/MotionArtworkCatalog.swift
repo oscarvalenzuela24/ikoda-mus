@@ -87,7 +87,10 @@ public enum MotionArtworkCatalog {
                     break
                 }
             }
-            if masters[.square] != nil { return Covers(albumID: albumID, masters: masters, previews: previews) }
+            // Con tall basta: hay albumes cuyo editorialVideo solo trae la
+            // variante vertical (2:3). Exigir cuadrado descartaba esos covers
+            // y la Lock caia al Smart Crop pese a que Apple si tenia arte.
+            if masters[.square] != nil || masters[.tall] != nil { return Covers(albumID: albumID, masters: masters, previews: previews) }
         }
         return nil
     }

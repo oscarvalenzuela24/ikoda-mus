@@ -271,11 +271,26 @@ enum LockScreenAnimatedArt {
         // que es la inmensa mayoria de albumes — y SI recorta de verdad (§82.19
         // v16 + finalizacion en primer plano §82.27): jamas el album entero con
         // blur como final. Con Animated Art apagado, Smart Crop manda solo.
-        if setting != .off,
-           let covers = await app.motionArtwork.covers(for: song, allowsCellular: setting.allowsCellular) {
-            out[MPNowPlayingInfoProperty1x1AnimatedArtwork] = make(covers, shape: .square, motion: app.motionArtwork, allowsCellular: setting.allowsCellular)
-            if covers.masters[.tall] != nil {
-                out[MPNowPlayingInfoProperty3x4AnimatedArtwork] = make(covers, shape: .tall, motion: app.motionArtwork, allowsCellular: setting.allowsCellular)
+        if setting != .off {
+            // covers() puede tardar (busqueda en el catalogo): se registra lo
+            // de Apple en cuanto llega y se republica, para que un album CON
+            // motion art nunca se quede con el recorte Smart Crop solo porque
+            // la busqueda tardo mas que el primer registro.
+            let appleCovers = await app.motionArtwork.covers(for: song, allowsCellular: setting.allowsCellular)
+            if let covers = appleCovers {
+                if covers.masters[.square] != nil {
+                    out[MPNowPlayingInfoProperty1x1AnimatedArtwork] = make(covers, shape: .square, motion: app.motionArtwork, allowsCellular: setting.allowsCellular)
+                }
+                if covers.masters[.tall] != nil {
+                    out[MPNowPlayingInfoProperty3x4AnimatedArtwork] = make(covers, shape: .tall, motion: app.motionArtwork, allowsCellular: setting.allowsCellular)
+                }
+                if !covers.masters.isEmpty {
+                    // Re-publicar ya con Apple dentro: refreshAnimatedArtwork
+                    // limpia el recordatorio por cancion y vuelve a pedir el
+                    // loader, para que el sistema vea el arte de Apple aunque
+                    // la busqueda llego despues del primer registro.
+                    app.player.refreshAnimatedArtwork()
+                }
             }
         }
         #if os(iOS)
