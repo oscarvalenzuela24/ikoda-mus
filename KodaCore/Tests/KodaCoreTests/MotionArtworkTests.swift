@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import Testing
 @testable import KodaCore
 
@@ -13,6 +14,22 @@ import Testing
 
     private func search() throws -> JSON {
         try JSON(data: Data(fixture("motion-search", "json").utf8))
+    }
+
+    /// A real 3:4 JPEG encoded with ImageIO (the same encoder the production
+    /// first-frame poster uses), so the seeded still passes validation for real.
+    private func tinyTallJPEG() -> Data {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let context = CGContext(data: nil, width: 3, height: 4, bitsPerComponent: 8, bytesPerRow: 12,
+                                space: colorSpace, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        context.setFillColor(red: 0.5, green: 0.3, blue: 0.1, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 3, height: 4))
+        let image = context.makeImage()!
+        let out = NSMutableData()
+        let destination = CGImageDestinationCreateWithData(out, "public.jpeg" as CFString, 1, nil)!
+        CGImageDestinationAddImage(destination, image, nil)
+        _ = CGImageDestinationFinalize(destination)
+        return out as Data
     }
 
     private func song(_ title: String, artist: String = "Sabrina Carpenter", album: String?,
@@ -165,7 +182,7 @@ import Testing
         try JSONEncoder().encode(seeded).write(to: directory.appending(path: "lookups.json"))
         // Un JPEG real 3:4 minimo: previewImage valida decodificacion+aspecto (§82.32),
         // unos bytes falsos ya no valen como poster guardado.
-        let stillJPEG = Data(base64Encoded: "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAAEAAMDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDiKKKK8A9o/9k=")!
+        let stillJPEG = tinyTallJPEG()
         try stillJPEG.write(to: directory.appending(path: "\(covers.albumID)-tall-preview.jpg"))
 
         let motion = MotionArtwork(directory: directory)

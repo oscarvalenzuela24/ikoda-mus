@@ -482,9 +482,9 @@ public actor MotionArtwork {
     /// for preview frames (§82.32).
     private static func validStill(_ data: Data, shape: Shape) -> Bool {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
-              let w = props[kCGImagePropertyPixelWidth as String] as? Int,
-              let h = props[kCGImagePropertyPixelHeight as String] as? Int, w > 0, h > 0 else { return false }
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as NSDictionary?,
+              let w = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
+              let h = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue, w > 0, h > 0 else { return false }
         let ratio = Double(w) / Double(h)
         return abs(ratio - shape.aspect) / shape.aspect <= 0.02
     }
