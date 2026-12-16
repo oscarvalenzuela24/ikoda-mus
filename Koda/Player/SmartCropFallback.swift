@@ -17,7 +17,7 @@ enum SmartCropFallback {
 
     /// Downloaded songs' clips (§82.34): AppSupport, excluded from backup — they
     /// survive cache purges so the offline Lock Screen keeps its extended art.
-    private static let persistentDirectory: URL = {
+    nonisolated private static let persistentDirectory: URL = {
         let dir = URL.applicationSupportDirectory.appending(path: "Koda/SmartCrop")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         var values = URLResourceValues()
