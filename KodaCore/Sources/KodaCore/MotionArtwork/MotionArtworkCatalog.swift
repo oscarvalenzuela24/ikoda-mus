@@ -42,16 +42,28 @@ public enum MotionArtworkCatalog {
     /// The catalogue search for a song. YouTube Music's album names come from the same
     /// distributors as Apple's, so title, artist and album together pin the release.
     static func searchURL(for song: Song) -> URL? {
-        var components = URLComponents(string: "https://amp-api-edge.music.apple.com/v1/catalog/us/search")
         let artist = song.artists.first?.name ?? song.artistLine
+        return searchURL(term: "\(song.title) \(artist)", limit: 10)
+    }
+
+    /// Stage 2 (auditoría §82.31): when the plain title+artist search matched nothing,
+    /// the album in the term disambiguates generic titles and deeper ranking; the
+    /// matching stays exactly as strict, this only widens recall.
+    static func albumSearchURL(for song: Song) -> URL? {
+        let artist = song.artists.first?.name ?? song.artistLine
+        return searchURL(term: "\(song.title) \(artist) \(song.album?.title ?? "")", limit: 25)
+    }
+
+    private static func searchURL(term: String, limit: Int) -> URL? {
+        var components = URLComponents(string: "https://amp-api-edge.music.apple.com/v1/catalog/us/search")
         components?.queryItems = [
-            URLQueryItem(name: "term", value: "\(song.title) \(artist)"),
+            URLQueryItem(name: "term", value: term),
             URLQueryItem(name: "types", value: "songs"),
             URLQueryItem(name: "include[songs]", value: "albums"),
             URLQueryItem(name: "format[resources]", value: "map"),
             URLQueryItem(name: "extend", value: "editorialVideo"),
             URLQueryItem(name: "l", value: "en-US"),
-            URLQueryItem(name: "limit", value: "10"),
+            URLQueryItem(name: "limit", value: String(limit)),
             URLQueryItem(name: "platform", value: "web"),
         ]
         return components?.url
@@ -66,14 +78,25 @@ public enum MotionArtworkCatalog {
 
     /// The animated covers of the album the playing song is on, or nil when the catalogue
     /// has none for it. A result counts only when its title, artist and album all agree and
-    /// its length is within 8 seconds: a wrong animated cover is worse than the still one.
+    /// its length is within tolerance: a wrong animated cover is worse than the still one.
+    /// Two passes (§82.31): strict (±8 s, as always) first; if that finds no motion art, a
+    /// relaxed pass (±30 s) — YouTube lengths carry intro/outro padding the studio track
+    /// doesn't, and the cover is the ALBUM's, so a same-title/artist/album match at ±30 s
+    /// still lends the right album's art. Title+artist+album must agree in both passes.
     public static func covers(in json: JSON, for song: Song) -> Covers? {
+        for tolerance in [8.0, 30.0] {
+            if let covers = covers(in: json, for: song, tolerance: tolerance) { return covers }
+        }
+        return nil
+    }
+
+    private static func covers(in json: JSON, for song: Song, tolerance: TimeInterval) -> Covers? {
         let songs = json["resources"]["songs"]
         let albums = json["resources"]["albums"]
         for result in json["results"]["songs"]["data"].array {
             guard let id = result["id"].string else { continue }
             let entry = songs[id]
-            guard matches(song, entry["attributes"]),
+            guard matches(song, entry["attributes"], tolerance: tolerance),
                   let albumID = entry["relationships"]["albums"]["data"][0]["id"].string else { continue }
             let video = albums[albumID]["attributes"]["editorialVideo"]
             var masters: [Shape: URL] = [:]
@@ -95,22 +118,58 @@ public enum MotionArtworkCatalog {
         return nil
     }
 
-    static func matches(_ song: Song, _ candidate: JSON) -> Bool {
+    /// Whether ANY result is this recording (relaxed pass): the recording was found but
+    /// its album publishes no motion art — a definitive "none" worth remembering for
+    /// weeks, unlike a metadata miss (nothing matched), which must not be cached long
+    /// (§82.31: the 14-day poison that shadowed real covers).
+    static func hasMatch(in json: JSON, for song: Song) -> Bool {
+        let songs = json["resources"]["songs"]
+        for result in json["results"]["songs"]["data"].array {
+            guard let id = result["id"].string else { continue }
+            if matches(song, songs[id]["attributes"], tolerance: 30) { return true }
+        }
+        return false
+    }
+
+    static func matches(_ song: Song, _ candidate: JSON, tolerance: TimeInterval = 8) -> Bool {
         guard isLookable(song) else { return false }
-        let theirArtist = normalized(candidate["artistName"].string ?? "")
-        let ours = [song.artistLine, song.artists.first?.name ?? ""].map(normalized)
-        guard !theirArtist.isEmpty, ours.contains(theirArtist) else { return false }
+        guard artistMatches(song, candidate["artistName"].string ?? "") else { return false }
         guard title(song.title) == title(candidate["name"].string ?? "") else { return false }
         guard album(song.album?.title ?? "") == album(candidate["albumName"].string ?? "") else { return false }
         if let duration = song.duration, duration > 0, let millis = candidate["durationInMillis"].double, millis > 0 {
-            return abs(duration - millis / 1000) <= 8
+            return abs(duration - millis / 1000) <= tolerance
         }
         return true
     }
 
-    /// Letters and digits only, lowercased, so "Man’s" and "Man's" agree.
+    /// Apple's artistName is the primary credit ("A"); YouTube's byline is the full
+    /// credit ("A, B & C", "A feat. B"). Exact equality first; otherwise token-wise:
+    /// connectors dropped, Apple's tokens must be a subset of ours starting with the
+    /// same primary token (§82.31). Title+album+duration still have to agree, so this
+    /// cannot lend another recording's cover.
+    static func artistMatches(_ song: Song, _ theirName: String) -> Bool {
+        let theirs = normalized(theirName)
+        guard !theirs.isEmpty else { return false }
+        let ours = [song.artistLine, song.artists.first?.name ?? ""].map(normalized)
+        if ours.contains(theirs) { return true }
+        let connectors: Set<String> = ["feat", "ft", "featuring", "and", "with", "x"]
+        func tokens(_ value: String) -> [String] {
+            value.split(separator: " ").map(String.init).filter { !connectors.contains($0) }
+        }
+        let theirTokens = tokens(theirs)
+        guard let first = theirTokens.first else { return false }
+        let theirSet = Set(theirTokens)
+        return ours.contains { candidate in
+            let candidateTokens = tokens(candidate)
+            return candidateTokens.first == first && theirSet.isSubset(of: Set(candidateTokens))
+        }
+    }
+
+    /// Letters and digits only, lowercased and diacritic-folded (§82.31: one service
+    /// writes "Rosalía", the other "Rosalia"), so "Man’s" and "Man's" agree.
     static func normalized(_ value: String) -> String {
-        let folded = value.precomposedStringWithCompatibilityMapping.lowercased()
+        let folded = value.precomposedStringWithCompatibilityMapping
+            .folding(options: [.diacriticInsensitive], locale: nil).lowercased()
         var out = ""
         var gap = false
         for scalar in folded.unicodeScalars {
@@ -125,15 +184,29 @@ public enum MotionArtworkCatalog {
         return out
     }
 
-    /// One service writes "(feat. X)" into the title and the other doesn't.
+    /// One service writes "(feat. X)" into the title and the other doesn't; §82.31 also
+    /// strips the unbracketed trailing "feat. X" form. "(Live)" deliberately stays: a
+    /// live recording is a different recording.
     static func title(_ value: String) -> String {
-        normalized(value.replacingOccurrences(of: #"\s*[\(\[](?:feat\.?|ft\.?|featuring|with)\s[^\)\]]*[\)\]]"#,
-                                              with: "", options: [.regularExpression, .caseInsensitive]))
+        let stripped = value
+            .replacingOccurrences(of: #"\s*[\(\[](?:feat\.?|ft\.?|featuring|with)\s[^\)\]]*[\)\]]"#,
+                                  with: "", options: [.regularExpression, .caseInsensitive])
+            .replacingOccurrences(of: #"\s+(?:feat\.?|ft\.?|featuring)\s+.+$"#,
+                                  with: "", options: [.regularExpression, .caseInsensitive])
+        return normalized(stripped)
     }
 
     /// Apple names a single "X - Single" and an EP "X - EP"; YouTube Music names both "X".
+    /// §82.31: edition suffixes ("(Deluxe)", "(Special Edition)", "(Taylor's Version)"…)
+    /// are stripped on BOTH sides, so "X (Deluxe)" on YouTube still finds the standard
+    /// album's motion art on Apple (same artwork); Single/EP stripping is now
+    /// case-insensitive too. A different album NAME still never matches.
     static func album(_ value: String) -> String {
-        normalized(value.replacingOccurrences(of: #"\s+-\s+(?:Single|EP)$"#, with: "", options: .regularExpression))
+        let stripped = value
+            .replacingOccurrences(of: #"\s+-\s+(?:Single|EP)\s*$"#, with: "", options: [.regularExpression, .caseInsensitive])
+            .replacingOccurrences(of: #"\s*[\(\[][^\)\]]*(?:edition|deluxe|special|expanded|anniversary|remastered|collector|clean|explicit|version)[^\)\]]*[\)\]]\s*$"#,
+                                  with: "", options: [.regularExpression, .caseInsensitive])
+        return normalized(stripped)
     }
 
     // MARK: The loop

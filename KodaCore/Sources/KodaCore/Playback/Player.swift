@@ -32,6 +32,20 @@ public enum ExternalPlaybackCommand: Sendable {
     case seek(TimeInterval), shuffle(Bool), repeatMode(RepeatMode)
 }
 
+/// One publication of animated Lock Screen artwork (§82.31): the complete key set to
+/// register (replacement, never a patch), plus whether Apple's art is still pending
+/// because its lookup was transient — Player then re-asks a few times during the same
+/// play instead of leaving the SmartCrop fallback there forever.
+public struct AnimatedArtworkPublication {
+    public var artwork: [String: MPMediaItemAnimatedArtwork]
+    public var applePending: Bool
+
+    public init(artwork: [String: MPMediaItemAnimatedArtwork], applePending: Bool) {
+        self.artwork = artwork
+        self.applePending = applePending
+    }
+}
+
 @MainActor
 @Observable
 public final class Player {
@@ -231,7 +245,11 @@ public final class Player {
     /// True while an external session owns the Lock Screen; Koda stops writing Now Playing
     /// (releasing it republishes from the queue at once).
     @ObservationIgnored public var externalSessionOwnsNowPlaying = false {
-        didSet { if !externalSessionOwnsNowPlaying { updateNowPlaying() } }
+        didSet {
+            guard !externalSessionOwnsNowPlaying else { return }
+            // Arte pendiente de Apple (§82.31): republicar con loader; si no, lo normal.
+            if nowPlayingAnimatedPending { refreshAnimatedArtwork(resetAttempts: false) } else { updateNowPlaying() }
+        }
     }
 
     private func offerExternal(_ command: ExternalPlaybackCommand) -> Bool {
@@ -242,7 +260,7 @@ public final class Player {
     public var artworkLoader: (@MainActor (URL) async -> MPMediaItemArtwork?)?
     /// The song's animated covers for the Lock Screen, keyed by Now Playing property
     /// (`MPNowPlayingInfoProperty1x1AnimatedArtwork`, …); set by the app, which owns the setting.
-    public var animatedArtworkLoader: (@MainActor (Song) async -> [String: MPMediaItemAnimatedArtwork])?
+    public var animatedArtworkLoader: (@MainActor (Song) async -> AnimatedArtworkPublication)?
 
     public let music: YouTubeMusic
     /// The player the current song plays on. Replaced when a crossfade or a faded skip hands
@@ -280,6 +298,16 @@ public final class Player {
     private var timeObserver: Any?
     private var nowPlayingArtworkFor: URL?
     private var nowPlayingAnimatedFor: String?
+    /// Secuencia de la ultima solicitud de arte animado: un loader viejo que
+    /// termina tarde ya no puede pisar el resultado mas reciente (Apple) con
+    /// el Smart Crop de la primera pasada. Tambien invalida al repetir/cambiar
+    /// cancion, para que un resultado anterior nunca gane por llegar tarde.
+    @ObservationIgnored private var nowPlayingAnimatedGeneration = 0
+    /// La ultima publicacion dejo el arte de Apple pendiente (busqueda transitoria):
+    /// al volver a primer plano se reintenta sin esperar al temporizador (§82.31).
+    @ObservationIgnored private var nowPlayingAnimatedPending = false
+    /// Reintentos ya hechos para la cancion actual (tope por cancion).
+    @ObservationIgnored private var nowPlayingAnimatedAttempts = 0
     private var lastListenedTick: Date?
     /// The playing song's loudness above target, kept so normalization can be switched mid-song.
     private var currentLoudnessDb: Double?
@@ -573,6 +601,10 @@ public final class Player {
         duration = 0
         timeAnchor = TimeAnchor(position: 0, date: Date(), rate: 0)
         if !externalSessionOwnsNowPlaying { MPNowPlayingInfoCenter.default().nowPlayingInfo = nil }
+        nowPlayingAnimatedGeneration += 1
+        nowPlayingAnimatedFor = nil
+        nowPlayingAnimatedPending = false
+        nowPlayingAnimatedAttempts = 0
         persistQueue()
     }
 
@@ -1331,8 +1363,10 @@ public final class Player {
             // same song with a new elapsed time, can stay at its end (-0:00). A fresh entry
             // makes it start over, as for a new song; `updateNowPlaying` below fills it.
             if !externalSessionOwnsNowPlaying { MPNowPlayingInfoCenter.default().nowPlayingInfo = nil }
+            nowPlayingAnimatedGeneration += 1
             nowPlayingArtworkFor = nil
             nowPlayingAnimatedFor = nil
+            nowPlayingAnimatedAttempts = 0
             AutoMixLog.note("repeat one came round: Now Playing restarted")
         }
         trace("currentItemChanged fresh=\(startsFresh) loops=\(loops) queueMatches=\(queue.current?.id == id) t=\(avPlayer.currentTime().seconds)")
@@ -1681,7 +1715,25 @@ public final class Player {
     /// Re-registra la portada animada en la Lock Screen (cambio de ajustes a
     /// mitad de cancion): sin esto el toggle solo aplicaba desde la siguiente.
     public func refreshAnimatedArtwork() {
+        refreshAnimatedArtwork(resetAttempts: true)
+    }
+
+    /// Reintenta solo si la ultima publicacion dejo Apple pendiente: al volver a
+    /// primer plano la busqueda puede funcionar ya (red, fin del periodo tranquilo).
+    public func refreshAnimatedArtworkIfPending() {
+        guard nowPlayingAnimatedPending, !externalSessionOwnsNowPlaying else { return }
+        refreshAnimatedArtwork(resetAttempts: false)
+    }
+
+    private func refreshAnimatedArtwork(resetAttempts: Bool) {
+        if resetAttempts { nowPlayingAnimatedAttempts = 0 }
+        nowPlayingAnimatedGeneration += 1
         nowPlayingAnimatedFor = nil
+        nowPlayingAnimatedPending = false
+        // Entrada nueva (§82.31, como repeat-one): el sistema cachea estado por
+        // cancion y un intercambio de arte bajo el mismo identificador puede no
+        // re-resolverse nunca; updateNowPlaying reconstruye la base al momento.
+        if !externalSessionOwnsNowPlaying { MPNowPlayingInfoCenter.default().nowPlayingInfo = nil }
         updateNowPlaying()
     }
 
@@ -1690,13 +1742,22 @@ public final class Player {
         let infoCenter = MPNowPlayingInfoCenter.default()
         guard let song = queue.current?.song else {
             infoCenter.nowPlayingInfo = nil
+            nowPlayingAnimatedGeneration += 1
+            nowPlayingAnimatedFor = nil
+            nowPlayingAnimatedPending = false
+            nowPlayingAnimatedAttempts = 0
             return
         }
         var info = infoCenter.nowPlayingInfo ?? [:]
         if info[MPNowPlayingInfoPropertyExternalContentIdentifier] as? String != song.id {
             info = [:]
+            nowPlayingAnimatedGeneration += 1
             nowPlayingArtworkFor = nil
             nowPlayingAnimatedFor = nil
+            nowPlayingAnimatedPending = false
+            // (Los reintentos NO se reinician aqui: refreshAnimatedArtwork anula la
+            // entrada y este branch salta tambien en reintentos de la misma cancion;
+            // el reset vive en el spawn de una cancion nueva.)
         }
         info[MPNowPlayingInfoPropertyExternalContentIdentifier] = song.id
         info[MPMediaItemPropertyTitle] = song.title
@@ -1716,28 +1777,57 @@ public final class Player {
             let songId = song.id
             Task {
                 guard let artwork = await loader(url) else { return }
-                guard !externalSessionOwnsNowPlaying, queue.current?.song.id == songId else { return }
+                guard url == nowPlayingArtworkFor,
+                      !externalSessionOwnsNowPlaying, queue.current?.song.id == songId else { return }
                 var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
                 info[MPMediaItemPropertyArtwork] = artwork
                 MPNowPlayingInfoCenter.default().nowPlayingInfo = info
             }
         }
         if nowPlayingAnimatedFor != song.id, let loader = animatedArtworkLoader {
+            // Cancion nueva (no un reintento de la misma): presupuesto de reintentos fresco.
+            if let previous = nowPlayingAnimatedFor, previous != song.id { nowPlayingAnimatedAttempts = 0 }
             nowPlayingAnimatedFor = song.id
+            nowPlayingAnimatedGeneration += 1
+            let generation = nowPlayingAnimatedGeneration
             let songId = song.id
             Task {
-                let animated = await loader(song)
-                guard !externalSessionOwnsNowPlaying, queue.current?.song.id == songId else { return }
+                let publication = await loader(song)
+                // Solo la publicacion mas reciente puede tocar la Lock Screen:
+                // si refreshAnimatedArtwork() pidio otra mientras esta corria,
+                // este resultado (Smart Crop de la primera pasada) se descarta.
+                guard generation == nowPlayingAnimatedGeneration, queue.current?.song.id == songId else { return }
+                // Una sesion externa dueña al aterrizar no consume el disparo
+                // (§82.31): se libera el recordatorio y queda pendiente, para que
+                // la liberacion vuelva a pedir el loader en esta misma cancion.
+                if externalSessionOwnsNowPlaying {
+                    nowPlayingAnimatedFor = nil
+                    nowPlayingAnimatedPending = true
+                    return
+                }
                 var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
-                if animated.isEmpty {
-                    // Ajuste apagado a mitad de cancion: fuera las animadas anteriores.
-                    for key in MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys { info.removeValue(forKey: key) }
-                } else {
-                    for (key, artwork) in animated where MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys.contains(key) {
-                        info[key] = artwork
-                    }
+                // Reemplazo completo (§82.31): lo que esta publicacion no trae,
+                // fuera — nunca parche; una clave vieja (Smart Crop de una pasada)
+                // no puede sobrevivir a una publicacion mas nueva que la omite.
+                for key in MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys { info.removeValue(forKey: key) }
+                for (key, artwork) in publication.artwork where MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys.contains(key) {
+                    info[key] = artwork
                 }
                 MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+                nowPlayingAnimatedPending = publication.applePending
+                // Apple quedo pendiente por un fallo transitorio de la busqueda:
+                // re-preguntar unas veces en ESTA reproduccion en vez de dejar el
+                // Smart Crop puesto para siempre (§82.31). La generacion protege:
+                // si algo mas fresco pidio el loader, este reintento no dispara.
+                if publication.applePending, nowPlayingAnimatedAttempts < 4 {
+                    nowPlayingAnimatedAttempts += 1
+                    Task {
+                        try? await Task.sleep(for: .seconds(25))
+                        guard generation == nowPlayingAnimatedGeneration,
+                              queue.current?.song.id == songId, !externalSessionOwnsNowPlaying else { return }
+                        refreshAnimatedArtwork(resetAttempts: false)
+                    }
+                }
             }
         }
     }

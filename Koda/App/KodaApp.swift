@@ -47,6 +47,9 @@ struct KodaApp: App {
             if phase != .active { model.saveState() }
             if phase == .active {
                 model.lastFM.syncSoon()
+                // Arte de Apple pendiente por un fallo transitorio (§82.31): al
+                // volver a primer plano la búsqueda puede funcionar ya.
+                model.player.refreshAnimatedArtworkIfPending()
                 model.accountsBecameActive()
                 // Si Spotify ya suena fuera (Alexa/app), se refleja en el reproductor.
                 Task { await model.refreshExternalOnForeground() }

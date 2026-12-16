@@ -198,6 +198,11 @@ public final class SpotifyPlayback {
     private func enrich(_ song: Song, track: SpotifyTrack) async -> Song {
         var out = song
         if out.artwork == nil, let artwork = track.artwork { out.artwork = artwork }
+        // Duración de estudio de Spotify (§82.31): es la del catálogo, la misma que
+        // Apple empareja (±8 s); la de YouTube trae padding de intro/outro. El álbum
+        // NO se adopta de Spotify: la referencia de YouTube es la que navega a la
+        // página del álbum, y el matching ya tolera sufijos de edición.
+        if track.durationMs > 0 { out.duration = track.duration }
         if out.album == nil || out.artwork == nil || out.duration == nil,
            let details = (try? await music.songDetails(out.id)) ?? nil {
             if out.album == nil { out.album = details.album }

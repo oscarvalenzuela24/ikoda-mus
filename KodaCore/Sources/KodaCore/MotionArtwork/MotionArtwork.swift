@@ -31,7 +31,7 @@ public actor MotionArtwork {
     private var token: String?
     private var lookups: [String: Lookup] = [:]
     private var lookupsLoaded = false
-    private var inFlight: [String: Task<Covers?, Never>] = [:]
+    private var inFlight: [String: Task<CoversOutcome, Never>] = [:]
     private var downloads: [String: Task<URL?, Never>] = [:]
     /// After a failure, no new lookups for a minute, so every skip doesn't become another request.
     private var quietUntil = Date.distantPast
@@ -57,6 +57,9 @@ public actor MotionArtwork {
     /// without one is asked again after two weeks, in case one was added.
     static let foundFor: TimeInterval = 180 * 86400
     static let missingFor: TimeInterval = 14 * 86400
+    /// A search that matched NOTHING (bad metadata, ranking) is re-asked after an hour,
+    /// not two weeks: the metadata may be enriched by then (§82.31).
+    static let missFor: TimeInterval = 3600
 
     public init(directory: URL, budget: Int = 500 << 20, findAlbum: AlbumFinder? = nil) {
         self.directory = directory
@@ -77,36 +80,69 @@ public actor MotionArtwork {
 
     // MARK: Finding the cover
 
+    /// What a lookup concluded (§82.31): `.found` the album's covers; `.none` — searched
+    /// and concluded (the exact recording matched but its album publishes no motion art,
+    /// remembered for weeks per song AND album; or a metadata miss, remembered briefly);
+    /// `.retry` — transient (network not allowed now, a failed search in its quiet
+    /// period, album metadata not resolvable yet): nothing is remembered, so the caller
+    /// can re-ask and Apple art can still land during the same play.
+    public enum CoversOutcome: Sendable {
+        case found(Covers)
+        case none
+        case retry
+    }
+
     /// The animated covers of the album `song` is on, or nil when it has none (most don't).
     public func covers(for song: Song, allowsCellular: Bool) async -> Covers? {
+        if case .found(let covers) = await coversOutcome(for: song, allowsCellular: allowsCellular) { return covers }
+        return nil
+    }
+
+    public func coversOutcome(for song: Song, allowsCellular: Bool) async -> CoversOutcome {
         loadLookups()
         // Known by its id first: the same song can reach the player without its album (some
         // lists leave it out), and the answer found when it had one still holds.
-        if let known = lookups[song.id], known.until > .now { return known.covers }
-        var song = song
-        if song.album == nil, !song.isVideo, let findAlbum {
-            let found: AlbumRef?
-            do { found = try await findAlbum(song.id) } catch { return nil }
-            guard let album = found else {
-                // YouTube has it on no album (a lone upload): there is no album cover to find.
-                remember(song.id, Lookup(covers: nil, until: .now + Self.missingFor))
-                return nil
+        if let known = lookups[song.id], known.until > .now, let covers = known.covers { return .found(covers) }
+        // Another song from the same album already settled it: the cover (or its
+        // definitive absence) is the album's, and a verified album answer beats a
+        // per-song nil learned earlier from worse metadata (§82.31).
+        if let album = song.album?.id, let known = lookups[Self.albumKey(album)], known.until > .now {
+            if let covers = known.covers {
+                remember(song.id, known)
+                return .found(covers)
             }
+            return .none
+        }
+        // A per-song nil (definitive or short-lived) still valid.
+        if let known = lookups[song.id], known.until > .now { return .none }
+        // Failure quiet period BEFORE any finder/search work (§82.31): the album finder
+        // is YouTube (ungated) and used to write 14-day nils during catalogue cooldowns
+        // without any Apple search running at all.
+        guard Date.now >= quietUntil else { return .retry }
+        var song = song
+        // Album missing, or present with an empty title (imports build title: ""):
+        // ask YouTube for the album. A finder nil is NOT proof of a lone upload (the
+        // panel may simply lack the album link), so it stays uncached as `.retry`.
+        if MotionArtworkCatalog.normalized(song.album?.title ?? "").isEmpty, !song.isVideo, let findAlbum {
+            let found: AlbumRef?
+            do { found = try await findAlbum(song.id) } catch { return .retry }
+            guard let album = found else { return .retry }
             song.album = album
+            if let known = lookups[Self.albumKey(album.id)], known.until > .now {
+                if let covers = known.covers {
+                    remember(song.id, known)
+                    return .found(covers)
+                }
+                return .none
+            }
         }
-        guard MotionArtworkCatalog.isLookable(song) else { return nil }
-        // Another song from the same album already found its cover: the cover is the album's.
-        if let album = song.album?.id, let known = lookups[Self.albumKey(album)], known.until > .now, let covers = known.covers {
-            remember(song.id, known)
-            return covers
-        }
+        guard MotionArtworkCatalog.isLookable(song) else { return song.isVideo ? .none : .retry }
         if let running = inFlight[song.id] { return await running.value }
-        guard Date.now >= quietUntil else { return nil }
         let task = Task { await lookUp(song, session: allowsCellular ? anyNetwork : unmetered) }
         inFlight[song.id] = task
-        let found = await task.value
+        let outcome = await task.value
         inFlight[song.id] = nil
-        return found
+        return outcome
     }
 
     /// Every YouTube album whose animated covers are already found, by its `MPRE…` id.
@@ -127,42 +163,69 @@ public actor MotionArtwork {
     }
 
     private enum Outcome {
-        case found(Covers?)
-        /// No network allowed right now (cellular with Wi-Fi only, Low Data Mode): ask again later.
-        case notNow
-        case failed
+        case found(Covers)
+        /// The exact recording matched, but its album publishes no motion art:
+        /// definitive, remembered per song and per album (missingFor).
+        case definitiveNone
+        /// The search ran and nothing matched (metadata miss): remembered briefly.
+        case shortNone
+        /// Transient (network policy, failure in quiet period): ask again later.
+        case retry
     }
 
-    private func lookUp(_ song: Song, session: URLSession) async -> Covers? {
-        let outcome = await search(song, session: session)
-        switch outcome {
+    private func lookUp(_ song: Song, session: URLSession) async -> CoversOutcome {
+        switch await search(song, session: session) {
         case .found(let covers):
-            let lookup = Lookup(covers: covers, until: .now + (covers == nil ? Self.missingFor : Self.foundFor))
+            let lookup = Lookup(covers: covers, until: .now + Self.foundFor)
             remember(song.id, lookup)
-            if covers != nil, let album = song.album?.id { remember(Self.albumKey(album), lookup) }
-            log.info("\(covers == nil ? "No animated cover" : "Animated cover found") for \(song.title, privacy: .public)")
-            return covers
-        case .notNow:
-            return nil
-        case .failed:
-            quietUntil = .now + 60
-            return nil
+            if let album = song.album?.id { remember(Self.albumKey(album), lookup) }
+            log.info("Animated cover found for \(song.title, privacy: .public)")
+            return .found(covers)
+        case .definitiveNone:
+            let lookup = Lookup(covers: nil, until: .now + Self.missingFor)
+            remember(song.id, lookup)
+            if let album = song.album?.id { remember(Self.albumKey(album), lookup) }
+            log.info("No animated cover (album matched) for \(song.title, privacy: .public)")
+            return .none
+        case .shortNone:
+            remember(song.id, Lookup(covers: nil, until: .now + Self.missFor))
+            log.info("No catalogue match for \(song.title, privacy: .public); re-asked soon")
+            return .none
+        case .retry:
+            return .retry
         }
     }
 
     private func search(_ song: Song, session: URLSession) async -> Outcome {
-        guard let url = MotionArtworkCatalog.searchURL(for: song) else { return .found(nil) }
-        switch await catalogue(url, session: session) {
-        case .json(let json): return .found(MotionArtworkCatalog.covers(in: json, for: song))
-        case .notNow: return .notNow
-        case .failed: return .failed
+        // Stage 1: title + artist. Stage 2 (§82.31): album in the term, wider limit —
+        // only when stage 1 matched nothing at all (a matched-but-motionless album is
+        // a definitive none and skips stage 2).
+        for url in [MotionArtworkCatalog.searchURL(for: song), MotionArtworkCatalog.albumSearchURL(for: song)] {
+            guard let url else { continue }
+            switch await catalogue(url, session: session) {
+            case .json(let json):
+                if let covers = MotionArtworkCatalog.covers(in: json, for: song) { return .found(covers) }
+                if MotionArtworkCatalog.hasMatch(in: json, for: song) { return .definitiveNone }
+            case .notNow:
+                return .retry
+            case .failed(let retryAfter):
+                quietUntil = .now + Self.quiet(retryAfter)
+                return .retry
+            }
         }
+        return .shortNone
+    }
+
+    /// How long to stay quiet after a failed search: Apple's Retry-After when it sends
+    /// one (429s), floored at a minute and capped at five (§82.31).
+    private static func quiet(_ retryAfter: TimeInterval?) -> TimeInterval {
+        min(max(retryAfter ?? 60, 60), 300)
     }
 
     private enum Fetched {
         case json(JSON)
         case notNow
-        case failed
+        case failed(retryAfter: TimeInterval?)
     }
 
     /// One request to the catalogue with Music on the web's token, read again once if it was
@@ -172,7 +235,7 @@ public actor MotionArtwork {
             let bearer: String
             switch await webToken(session: session) {
             case .success(let found): bearer = found
-            case .failure(let error): return fetched(outcome(of: error, while: "reading Music on the web's token"))
+            case .failure(let error): return failure(error, while: "reading Music on the web's token")
             }
             var request = URLRequest(url: url)
             request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
@@ -186,32 +249,33 @@ public actor MotionArtwork {
                     forgetToken()
                     if attempt == 0 { continue }
                 }
+                if status == 429 {
+                    // Rate limited (§82.31): honour Retry-After instead of re-asking in 60 s.
+                    let retryAfter = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
+                    log.error("Catalogue answered HTTP 429")
+                    return .failed(retryAfter: retryAfter)
+                }
                 guard (200..<300).contains(status) else {
                     log.error("Catalogue answered HTTP \(status)")
-                    return .failed
+                    return .failed(retryAfter: nil)
                 }
                 guard let json = try? JSON(data: data) else {
                     log.error("Catalogue answer was not JSON")
-                    return .failed
+                    return .failed(retryAfter: nil)
                 }
                 return .json(json)
             } catch {
-                return fetched(outcome(of: error, while: "asking the catalogue"))
+                return failure(error, while: "asking the catalogue")
             }
         }
-        return .failed
+        return .failed(retryAfter: nil)
     }
 
-    private func fetched(_ outcome: Outcome) -> Fetched {
-        if case .notNow = outcome { return .notNow }
-        return .failed
-    }
-
-    private func outcome(of error: Error, while doing: String) -> Outcome {
+    private func failure(_ error: Error, while doing: String) -> Fetched {
         if let urlError = error as? URLError, urlError.networkUnavailableReason != nil { return .notNow }
         if error is CancellationError || (error as? URLError)?.code == .cancelled { return .notNow }
         log.error("Animated covers failed \(doing, privacy: .public): \(error.localizedDescription, privacy: .public)")
-        return .failed
+        return .failed(retryAfter: nil)
     }
 
     // MARK: Artists
@@ -248,8 +312,8 @@ public actor MotionArtwork {
         switch await catalogue(searchURL, session: session) {
         case .json(let json): candidates = MotionArtworkCatalog.artistCandidates(in: json, name: name)
         case .notNow: return nil
-        case .failed:
-            quietUntil = .now + 60
+        case .failed(let retryAfter):
+            quietUntil = .now + Self.quiet(retryAfter)
             return nil
         }
         var found: AppleArtist?
@@ -260,8 +324,8 @@ public actor MotionArtwork {
             switch await catalogue(url, session: session) {
             case .json(let json): found = MotionArtworkCatalog.artist(in: json, candidates: candidates, titles: known)
             case .notNow: return nil
-            case .failed:
-                quietUntil = .now + 60
+            case .failed(let retryAfter):
+                quietUntil = .now + Self.quiet(retryAfter)
                 return nil
             }
         }
@@ -363,7 +427,7 @@ public actor MotionArtwork {
             trim()
             return destination
         } catch {
-            _ = outcome(of: error, while: "downloading a loop")
+            _ = failure(error, while: "downloading a loop")
             return nil
         }
     }

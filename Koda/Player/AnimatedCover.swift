@@ -253,7 +253,7 @@ extension LoopingVideo: UIViewRepresentable {
 /// preview frame and the loop file only when it is about to show them, at the size it wants,
 /// so the tall loop is downloaded only if the Lock Screen draws it.
 enum LockScreenAnimatedArt {
-    static func artwork(for song: Song, app: AppModel) async -> [String: MPMediaItemAnimatedArtwork] {
+    static func artwork(for song: Song, app: AppModel) async -> AnimatedArtworkPublication {
         let setting = app.settings.animatedArt
         var out: [String: MPMediaItemAnimatedArtwork] = [:]
         // Arte animado de YouTube (Canvas 1:1): evaluado y DESCARTADO como
@@ -271,26 +271,38 @@ enum LockScreenAnimatedArt {
         // que es la inmensa mayoria de albumes — y SI recorta de verdad (§82.19
         // v16 + finalizacion en primer plano §82.27): jamas el album entero con
         // blur como final. Con Animated Art apagado, Smart Crop manda solo.
+        var applePending = false
         if setting != .off {
-            // covers() puede tardar (busqueda en el catalogo): se registra lo
-            // de Apple en cuanto llega y se republica, para que un album CON
-            // motion art nunca se quede con el recorte Smart Crop solo porque
-            // la busqueda tardo mas que el primer registro.
-            let appleCovers = await app.motionArtwork.covers(for: song, allowsCellular: setting.allowsCellular)
-            if let covers = appleCovers {
-                if covers.masters[.square] != nil {
-                    out[MPNowPlayingInfoProperty1x1AnimatedArtwork] = make(covers, shape: .square, motion: app.motionArtwork, allowsCellular: setting.allowsCellular)
+            // coversOutcome distingue (§82.31): encontrado / ninguno definitivo /
+            // reintentable. Lo reintentable (sin red permitida, fallo en su periodo
+            // tranquilo, album aun sin resolver) NO se queda como Smart Crop para
+            // siempre: esta publicacion sale con Smart Crop y applePending hace que
+            // Player re-pregunte unas veces en esta misma reproduccion.
+            switch await app.motionArtwork.coversOutcome(for: song, allowsCellular: setting.allowsCellular) {
+            case .found(let covers):
+                // Solo se registra la forma de Apple cuyo poster ya se puede
+                // enseñar (§82.31): si su handler devolviera nil en fondo/datos,
+                // el sistema caeria al cuadrado con blur y eso se ve como "el
+                // recorte". Sin poster usable ahora, Smart Crop rellena la forma
+                // y la publicacion queda pendiente de reintento.
+                for (shape, key) in [(MotionArtwork.Shape.square, MPNowPlayingInfoProperty1x1AnimatedArtwork),
+                                     (MotionArtwork.Shape.tall, MPNowPlayingInfoProperty3x4AnimatedArtwork)] {
+                    guard covers.masters[shape] != nil else { continue }
+                    if await app.motionArtwork.previewImage(covers, shape: shape, pixels: 720, allowsCellular: setting.allowsCellular) != nil {
+                        out[key] = make(covers, shape: shape, motion: app.motionArtwork, allowsCellular: setting.allowsCellular)
+                    } else {
+                        applePending = true
+                    }
                 }
-                if covers.masters[.tall] != nil {
-                    out[MPNowPlayingInfoProperty3x4AnimatedArtwork] = make(covers, shape: .tall, motion: app.motionArtwork, allowsCellular: setting.allowsCellular)
-                }
-                if !covers.masters.isEmpty {
-                    // Re-publicar ya con Apple dentro: refreshAnimatedArtwork
-                    // limpia el recordatorio por cancion y vuelve a pedir el
-                    // loader, para que el sistema vea el arte de Apple aunque
-                    // la busqueda llego despues del primer registro.
-                    app.player.refreshAnimatedArtwork()
-                }
+                // No re-publicar desde aqui: refreshAnimatedArtwork() volveria a
+                // invocar este mismo loader de forma reentrante y la primera
+                // publicacion podria aterrizar despues que la segunda. La
+                // proteccion real esta en Player: generacion por publicacion y
+                // reintentos gobernados alli (applePending), nunca desde el loader.
+            case .none:
+                break
+            case .retry:
+                applePending = true
             }
         }
         #if os(iOS)
@@ -300,7 +312,7 @@ enum LockScreenAnimatedArt {
             }
         }
         #endif
-        return out
+        return AnimatedArtworkPublication(artwork: out, applePending: applePending)
     }
 
     /// The system calls both handlers on its own queues, so they are made outside the main actor.

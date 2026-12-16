@@ -30,6 +30,16 @@ import Testing
         #expect(preview.lastPathComponent == "600x800bb.jpg")
     }
 
+    @Test func editionSuffixesAndAPaddedYouTubeLengthStillFindTheAlbum() throws {
+        // "X (Deluxe)" en YouTube es el album estandar en Apple (§82.31): mismo arte.
+        let deluxe = MotionArtworkCatalog.covers(in: try search(), for: song("Espresso", album: "Short n' Sweet (Deluxe)"))
+        #expect(deluxe?.albumID == "1752214909")
+        // Duracion de YouTube con padding (+20 s sobre las ~175.5 de Apple): la
+        // pasada relajada (±30 s) la empareja; 240 s sigue fuera (refusesNearMisses).
+        let padded = MotionArtworkCatalog.covers(in: try search(), for: song("Espresso", album: "Short n' Sweet", duration: 195))
+        #expect(padded?.albumID == "1752214909")
+    }
+
     @Test func curlyAndStraightApostrophesAgree() throws {
         let covers = MotionArtworkCatalog.covers(in: try search(), for: song("Tears", album: "Man's Best Friend", duration: 160))
         #expect(covers?.albumID == "1819861154")
@@ -58,6 +68,9 @@ import Testing
         #expect(MotionArtworkCatalog.title("Song (Live)") != "song")
         #expect(MotionArtworkCatalog.album("Espresso - Single") == "espresso")
         #expect(MotionArtworkCatalog.album("Brat - EP") == "brat")
+        // §82.31: ediciones y feat. sin corchetes se comparan sin la decoracion.
+        #expect(MotionArtworkCatalog.album("Short n' Sweet (Deluxe)") == MotionArtworkCatalog.album("Short n' Sweet"))
+        #expect(MotionArtworkCatalog.title("Espresso feat. Someone") == MotionArtworkCatalog.title("Espresso"))
         #expect(MotionArtworkCatalog.normalized("Man’s Best Friend") == "man s best friend")
     }
 
@@ -155,15 +168,17 @@ import Testing
         #expect(await motion.covers(for: other, allowsCellular: false) == covers)
         // The same song reaching the player without its album still has its cover.
         #expect(await motion.covers(for: song("Espresso", album: nil), allowsCellular: false) == covers)
-        // A song known to have none isn't asked about again.
+        // Un nil por cancion aprendido con peores metadatos NO sombrea el positivo
+        // verificado de su album (§82.31): el cover es del album, como en el test
+        // de arriba. (Antes esto devolvia nil 14 dias pese al positivo del album.)
         var none = song("Please Please Please", album: "Short n' Sweet")
         none.id = "nothing"
-        #expect(await motion.covers(for: none, allowsCellular: false) == nil)
+        #expect(await motion.covers(for: none, allowsCellular: false) == covers)
         // The Lock Screen's still frame comes from disk.
         #expect(await motion.previewImage(covers, shape: .tall, pixels: 600, allowsCellular: false) == Data([0xFF, 0xD8]))
     }
 
-    @Test func aSongWithoutItsAlbumIsAskedAboutOnceAndAFailureIsntRemembered() async throws {
+    @Test func aSongWithoutItsAlbumIsAskedAgainWhenTheFinderHasNoAlbumAndAFailureIsntRemembered() async throws {
         let directory = URL.temporaryDirectory.appending(path: "motion-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -188,8 +203,10 @@ import Testing
         offline.id = "offline"
         #expect(await motion.covers(for: offline, allowsCellular: false) == nil)
         #expect(await motion.covers(for: offline, allowsCellular: false) == nil)
-        // Asked once for each song it learned something about; a failure is asked again.
-        #expect(await asked.value == 4)
+        // bare se aprende una vez (positivo de album); un finder sin album NO se
+        // cachea (el panel puede no enlazarlo hoy y si manana, §82.31) y un fallo
+        // tampoco: ambos se vuelven a preguntar. bare1 + single2 + offline2 = 5.
+        #expect(await asked.value == 5)
     }
 
     private actor Counter {

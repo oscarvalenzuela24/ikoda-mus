@@ -119,7 +119,7 @@ final class AppSettings {
     var theme: Theme { didSet { defaults.set(theme.rawValue, forKey: Keys.theme) } }
     /// The cover's colours drift behind Now Playing; off, they hold still.
     var animatesPlayerBackground: Bool { didSet { defaults.set(animatesPlayerBackground, forKey: Keys.animatedBackground) } }
-    var animatedArt: AnimatedArt { didSet { defaults.set(animatedArt.rawValue, forKey: Keys.animatedArt); onArtworkSettingsChanged?() } }
+    var animatedArt: AnimatedArt { didSet { defaults.set(animatedArt.rawValue, forKey: Keys.animatedArt); defaults.set(true, forKey: Keys.animatedArtChosen); onArtworkSettingsChanged?() } }
     /// Smart Crop (de mus): el clip extendido del Lock Screen se genera desde la
     /// portada estatica. On by default; en la app la portada va tal cual.
     var smartArtworkEnabled: Bool { didSet { defaults.set(smartArtworkEnabled, forKey: Keys.smartArtwork); onArtworkSettingsChanged?() } }
@@ -193,6 +193,7 @@ final class AppSettings {
         static let animatedArt = "koda.player.animatedArt"
         static let smartArtwork = "koda.smartcrop.enabled"
         static let animatedArtOffMigrated = "koda.player.animatedArt.offByFork"
+        static let animatedArtChosen = "koda.player.animatedArt.chosen"
         static let tiltArtwork = "koda.player.tiltArtwork"
         static let homeCharts = "koda.home.charts"
         static let homeMix = "koda.home.mix"
@@ -230,8 +231,17 @@ final class AppSettings {
         // Animated Art (Apple) encendido por defecto solo en Wi-Fi: en la Lock
         // Screen se prefiere el arte ya hecho de Apple cuando el album lo trae.
         // Sin clave guardada = nunca eligio: manda este defecto. Quien lo apago
-        // a proposito tiene su "off" guardado y se respeta; la migracion vieja
-        // que forzaba Off a instalaciones existentes se retira (ya corrio).
+        // a proposito tiene su "off" guardado y se respeta.
+        // Migracion vieja (§82.31): la migración forzosa retirada dejó "off"
+        // persistido en instalaciones actualizadas y Apple no se buscaba nunca
+        // (Smart Crop siempre). Si corrió aquella migración, jamás se eligió a
+        // mano (sin marca Chosen) y sigue en off: se vuelve al defecto una vez.
+        if d.bool(forKey: Keys.animatedArtOffMigrated),
+           !d.bool(forKey: Keys.animatedArtChosen),
+           d.string(forKey: Keys.animatedArt) == AnimatedArt.off.rawValue {
+            d.set(AnimatedArt.wifiOnly.rawValue, forKey: Keys.animatedArt)
+            d.removeObject(forKey: Keys.animatedArtOffMigrated)
+        }
         animatedArt = d.string(forKey: Keys.animatedArt).flatMap(AnimatedArt.init(rawValue:)) ?? .wifiOnly
         smartArtworkEnabled = d.object(forKey: Keys.smartArtwork) as? Bool ?? true
         tiltArtworkEnabled = d.object(forKey: Keys.tiltArtwork) as? Bool ?? true

@@ -195,8 +195,13 @@ final class AppModel {
             // album dentro de MotionArtwork; respeta el ajuste (Off = ni se busca).
             if settings.animatedArt != .off, song.album != nil,
                let covers = await motionArtwork.covers(for: song, allowsCellular: settings.animatedArt.allowsCellular) {
-                _ = await motionArtwork.loop(covers, shape: .tall, pixels: 720, allowsCellular: settings.animatedArt.allowsCellular)
-                _ = await motionArtwork.previewImage(covers, shape: .tall, pixels: 720, allowsCellular: settings.animatedArt.allowsCellular)
+                // Todas las formas a 1080 (§82.31): a 720 el keptLoop exigia el
+                // 85% y el handler de la Lock pedia mas y descargaba en fondo
+                // (o devolvia nil y el sistema caia al cuadrado).
+                for shape in covers.masters.keys.sorted { $0.rawValue < $1.rawValue } {
+                    _ = await motionArtwork.loop(covers, shape: shape, pixels: 1080, allowsCellular: settings.animatedArt.allowsCellular)
+                    _ = await motionArtwork.previewImage(covers, shape: shape, pixels: 720, allowsCellular: settings.animatedArt.allowsCellular)
+                }
             }
         })
         // Barrido de portadas persistidas huerfanas al arrancar (de descargas ya
@@ -270,7 +275,7 @@ final class AppModel {
             return ImagePipeline.nowPlayingArtwork(image)
         }
         player.animatedArtworkLoader = { @MainActor [weak self] song in
-            guard let self else { return [:] }
+            guard let self else { return AnimatedArtworkPublication(artwork: [:], applePending: false) }
             return await LockScreenAnimatedArt.artwork(for: song, app: self)
         }
         // Descargas completas sin letra guardada (hook perdido al cerrar): recalientar en segundo plano.
