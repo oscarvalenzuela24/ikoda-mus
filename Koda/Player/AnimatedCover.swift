@@ -265,26 +265,26 @@ enum LockScreenAnimatedArt {
         // que ademas pisaria la mascara 1:1 donde el sistema ya pide 3:4.
         // Apple primero (ya hecho, vertical nativo) + Smart Crop siempre recorta
         // cubren mejor con menos fragilidad. Reabrir solo con endpoint estable.
-        // Smart Crop (mus) es el PRINCIPAL de la Lock Screen: se registra
-        // primero siempre que esta activado (recorta de verdad, §82.27). El arte
-        // ya hecho de Apple (motionDetailSquare/Tall + poster) solo rellena las
-        // formas que Smart Crop no trae cuando Animated Art esta encendido —
-        // inversion de §82.18 pedida en dispositivo: con Apple primero, los
-        // albumes SIN motion art nunca mostraban el recorte Smart Crop.
-        #if os(iOS)
-        if app.settings.smartArtworkEnabled, !song.isVideo, song.artwork != nil {
-            out = SmartCropFallback.lockArtwork(for: song)
-        }
-        #endif
+        // Orden (pedido en dispositivo, revertido §82.29): el arte YA HECHO de
+        // Apple va primero cuando Animated Art esta encendido (vertical nativo,
+        // sin recortar nada). Smart Crop rellena las formas que Apple no trae —
+        // que es la inmensa mayoria de albumes — y SI recorta de verdad (§82.19
+        // v16 + finalizacion en primer plano §82.27): jamas el album entero con
+        // blur como final. Con Animated Art apagado, Smart Crop manda solo.
         if setting != .off,
            let covers = await app.motionArtwork.covers(for: song, allowsCellular: setting.allowsCellular) {
-            if out[MPNowPlayingInfoProperty1x1AnimatedArtwork] == nil {
-                out[MPNowPlayingInfoProperty1x1AnimatedArtwork] = make(covers, shape: .square, motion: app.motionArtwork, allowsCellular: setting.allowsCellular)
-            }
-            if out[MPNowPlayingInfoProperty3x4AnimatedArtwork] == nil, covers.masters[.tall] != nil {
+            out[MPNowPlayingInfoProperty1x1AnimatedArtwork] = make(covers, shape: .square, motion: app.motionArtwork, allowsCellular: setting.allowsCellular)
+            if covers.masters[.tall] != nil {
                 out[MPNowPlayingInfoProperty3x4AnimatedArtwork] = make(covers, shape: .tall, motion: app.motionArtwork, allowsCellular: setting.allowsCellular)
             }
         }
+        #if os(iOS)
+        if app.settings.smartArtworkEnabled, !song.isVideo, song.artwork != nil {
+            for (key, art) in SmartCropFallback.lockArtwork(for: song) where out[key] == nil {
+                out[key] = art
+            }
+        }
+        #endif
         return out
     }
 
