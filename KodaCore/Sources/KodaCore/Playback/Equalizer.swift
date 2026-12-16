@@ -5,7 +5,7 @@ import Foundation
 public enum EqualizerPreset: String, CaseIterable, Identifiable, Sendable {
     case off, acoustic, bassBooster, bassReducer, classical, dance, deep, electronic, hipHop, jazz, latin,
          loudness, lounge, piano, pop, rnb, rock, smallSpeakers, spokenWord, trebleBooster, trebleReducer, vocalBooster,
-         qcyH3s, soundcoreV20i, jetta2016
+         qcyH3s, soundcoreV20i, jetta2016, jetta2016NoTweeters
 
     public var id: Self { self }
 
@@ -35,7 +35,8 @@ public enum EqualizerPreset: String, CaseIterable, Identifiable, Sendable {
         case .vocalBooster: "Vocal Booster"
         case .qcyH3s: "QCY H3s"
         case .soundcoreV20i: "Soundcore V20i"
-        case .jetta2016: "Jetta 2016 (base)"
+        case .jetta2016: "Jetta 2016 (6 bocinas)"
+        case .jetta2016NoTweeters: "Jetta 2016 (4 bocinas)"
         }
     }
 
@@ -84,9 +85,18 @@ public enum EqualizerPreset: String, CaseIterable, Identifiable, Sendable {
         // REC-R (§82.25): el pico de 64Hz+1k cobraba el preamp entero; aplanar
         // ambos baja el pico a ~2.15 y devuelve +1.0 dB a todo (los graves
         // absolutos no bajan: el preamp devuelto supera el recorte de banda).
-        case .qcyH3s: [1, 2, 1, -3, 1, 2, -1, 1.5, 1.5, 2]
-        case .soundcoreV20i: [-2, 2, 3, -1, 0, 3, 2, 2, 3, 3]
-        case .jetta2016: [-2, 3, 3, 0, -1, 1.5, 2, 2.5, 3, 2]
+        // Cuatro ganadores de la vuelta final (§82.26, simulados con el diseno
+        // exacto del repo; preamps y medias verificadas contra los auditores):
+        // QCY: peso movido a 125, preamp mas chico (-1.93) y media neta arriba.
+        // V20i: 64 a +3 y 4k a +1.5 (peso sin aspereza en 3k).
+        // Jetta: dos variantes por hardware real — 6 bocinas (con tweeters de
+        // pilar, mas cuidadoso arriba) y 4 bocinas (sin tweeters: los conos
+        // empujan presencia 1-8k casi parejo). Como saber cual tienes: rejilla
+        // pequeña en la base del pilar A = 6 bocinas; sin rejilla = 4.
+        case .qcyH3s: [1, 1.5, 2, -3, 0, 2, -1, 1.5, 1.5, 2]
+        case .soundcoreV20i: [-2, 3, 3, -1, -0.5, 3, 2.5, 1.5, 3, 3]
+        case .jetta2016: [-2, 3, 3, -1, -1, 2.5, 2, 2, 2.5, 2]
+        case .jetta2016NoTweeters: [-2, 3, 3, -1, -1, 3, 2.5, 2.5, 3, 2.5]
         }
     }
 }
