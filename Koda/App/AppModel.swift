@@ -132,7 +132,10 @@ final class AppModel {
         self.keychain = keychain
         music = YouTubeMusic(accounts: AccountSessions(store: keychain))
         // A song that reached the player without its album is asked about once, so it can have its cover too.
-        motionArtwork = MotionArtwork(directory: URL.cachesDirectory.appending(path: "MotionArtwork")) { [music] id in
+        // Loops/posters persistentes en AppSupport (§82.34): en Caches iOS los purgaba
+        // entre sesiones y los loops 'descargados' desaparecian.
+        motionArtwork = MotionArtwork(directory: directory.appending(path: "MotionArtwork"),
+                                      transientDirectory: URL.cachesDirectory.appending(path: "MotionArtworkTransient")) { [music] id in
             try await music.songDetails(id)?.album
         }
         player = Player(music: music, storageDirectory: directory)
@@ -203,6 +206,9 @@ final class AppModel {
                     _ = await motionArtwork.previewImage(covers, shape: shape, pixels: 720, allowsCellular: settings.animatedArt.allowsCellular)
                 }
             }
+            // Portada extendida guardada con la descarga (§82.34): clips Smart Crop
+            // persistentes para la Lock offline; las de streaming no se guardan.
+            await SmartCropFallback.generateForDownload(song)
         })
         // Barrido de portadas persistidas huerfanas al arrancar (de descargas ya
         // borradas o cuyo hook aterrizo tras el borrado): hashes de las guardadas,

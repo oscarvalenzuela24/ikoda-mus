@@ -273,6 +273,9 @@ enum LockScreenAnimatedArt {
         // blur como final. Con Animated Art apagado, Smart Crop manda solo.
         var applePending = false
         var sources: [String] = []
+        // §82.34: solo las canciones DESCARGADAS conservan sus portadas en disco
+        // (persistente); las de streaming se sirven igual pero a cache purgable.
+        let persist = app.downloads.state(of: song) == .downloaded
         if setting != .off {
             // coversOutcome distingue (§82.31): encontrado / ninguno definitivo /
             // reintentable. Lo reintentable (sin red permitida, fallo en su periodo
@@ -296,16 +299,16 @@ enum LockScreenAnimatedArt {
                     let warmingMotion = app.motionArtwork
                     let warmingCellular = setting.allowsCellular
                     Task.detached(priority: .utility) {
-                        _ = await warmingMotion.loop(covers, shape: shape, pixels: 1080, allowsCellular: warmingCellular)
+                        _ = await warmingMotion.loop(covers, shape: shape, pixels: 1080, allowsCellular: warmingCellular, persist: persist)
                     }
-                    let poster = await app.motionArtwork.previewImage(covers, shape: shape, pixels: 720, allowsCellular: setting.allowsCellular)
+                    let poster = await app.motionArtwork.previewImage(covers, shape: shape, pixels: 720, allowsCellular: setting.allowsCellular, persist: persist)
                     // §82.32: un loop ya guardado tambien habilita la forma (el
                     // sistema muestra el video; y previewImage ya intentó sacar
                     // su primer fotograma como poster).
                     let hasLoop = await app.motionArtwork.hasKeptLoop(covers, shape: shape)
                     if poster != nil || hasLoop {
                         let stamp = await app.motionArtwork.assetStamp(covers, shape: shape)
-                        out[key] = make(covers, shape: shape, stamp: stamp, motion: app.motionArtwork, allowsCellular: setting.allowsCellular)
+                        out[key] = make(covers, shape: shape, stamp: stamp, motion: app.motionArtwork, allowsCellular: setting.allowsCellular, persist: persist)
                         sources.append("apple-\(shape.rawValue)")
                     } else {
                         applePending = true
@@ -324,7 +327,7 @@ enum LockScreenAnimatedArt {
         }
         #if os(iOS)
         if app.settings.smartArtworkEnabled, !song.isVideo, song.artwork != nil {
-            for (key, art) in SmartCropFallback.lockArtwork(for: song) where out[key] == nil {
+            for (key, art) in SmartCropFallback.lockArtwork(for: song, persist: persist) where out[key] == nil {
                 out[key] = art
                 sources.append(key == MPNowPlayingInfoProperty1x1AnimatedArtwork ? "smart-square" : "smart-tall")
             }
@@ -335,7 +338,7 @@ enum LockScreenAnimatedArt {
 
     /// The system calls both handlers on its own queues, so they are made outside the main actor.
     nonisolated private static func make(_ covers: MotionArtwork.Covers, shape: MotionArtwork.Shape, stamp: String, motion: MotionArtwork,
-                                         allowsCellular: Bool) -> MPMediaItemAnimatedArtwork {
+                                         allowsCellular: Bool, persist: Bool) -> MPMediaItemAnimatedArtwork {
         // El artworkID encapsula los assets (§82.32): el sistema solo re-pregunta
         // los handlers cuando el ID cambia — un ID estable congela la primera
         // resolucion (incluidos sus nil) para siempre.
@@ -343,13 +346,13 @@ enum LockScreenAnimatedArt {
             let reply = Reply(send: completion)
             let pixels = Int(max(size.width, size.height * shape.aspect).rounded())
             Task {
-                let data = await motion.previewImage(covers, shape: shape, pixels: pixels, allowsCellular: allowsCellular)
+                let data = await motion.previewImage(covers, shape: shape, pixels: pixels, allowsCellular: allowsCellular, persist: persist)
                 reply.send(data.flatMap(PlatformImage.init(data:)))
             }
         } videoAssetFileURLRequestHandler: { size, completion in
             let reply = Reply(send: completion)
             Task {
-                reply.send(await motion.loop(covers, shape: shape, pixels: Int(size.width.rounded()), allowsCellular: allowsCellular))
+                reply.send(await motion.loop(covers, shape: shape, pixels: Int(size.width.rounded()), allowsCellular: allowsCellular, persist: persist))
             }
         }
     }

@@ -19,6 +19,9 @@ public actor MotionArtwork {
     public typealias Covers = MotionArtworkCatalog.Covers
 
     private let directory: URL
+    /// Purgeable sibling for loops of songs that are only streaming (§82.34): they
+    /// serve the Lock Screen now but are not kept; downloaded songs persist above.
+    private let transientDirectory: URL
     /// Wi-Fi and Ethernet only, and never in Low Data Mode.
     private let unmetered: URLSession
     /// Cellular too, still never in Low Data Mode.
@@ -60,10 +63,18 @@ public actor MotionArtwork {
     static let foundFor: TimeInterval = 180 * 86400
     static let missingFor: TimeInterval = 14 * 86400
 
-    public init(directory: URL, budget: Int = 500 << 20, findAlbum: AlbumFinder? = nil) {
+    public init(directory: URL, transientDirectory: URL? = nil, budget: Int = 500 << 20, findAlbum: AlbumFinder? = nil) {
         self.directory = directory
+        self.transientDirectory = transientDirectory ?? directory
         self.budget = budget
         self.findAlbum = findAlbum
+        // §82.34: kept loops/posters persist like downloads (AppSupport, excluded
+        // from backup) — in Caches iOS purged them between sessions and downloaded
+        // loops simply vanished, reading as 'never downloaded'.
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var excluded = URLResourceValues()
+        excluded.isExcludedFromBackup = true
+        try? directory.setResourceValues(excluded)
         func session(allowsCellular: Bool) -> URLSession {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.allowsConstrainedNetworkAccess = false
@@ -398,50 +409,57 @@ public actor MotionArtwork {
 
     /// A local file of the album's `shape` loop, at least about `pixels` across, downloading it
     /// if no file that size is kept yet. Nil when it can't be had now.
-    public func loop(_ covers: Covers, shape: Shape, pixels: Int, allowsCellular: Bool) async -> URL? {
+    /// `persist` (§82.34): downloaded songs keep their loop in the persistent
+    /// directory; streaming-only songs download to the purgeable transient one
+    /// (served now, not kept — space).
+    public func loop(_ covers: Covers, shape: Shape, pixels: Int, allowsCellular: Bool, persist: Bool = true) async -> URL? {
         if let kept = keptLoop(covers.albumID, shape: shape, pixels: pixels) {
             touch(kept)
             return kept
         }
         guard let master = covers.masters[shape] else { return nil }
-        let key = "\(covers.albumID)-\(shape.rawValue)"
+        let key = "\(covers.albumID)-\(shape.rawValue)-\(persist ? "p" : "t")"
         if let running = downloads[key] { return await running.value }
         let session = allowsCellular ? anyNetwork : unmetered
-        let task = Task { await download(master, albumID: covers.albumID, shape: shape, pixels: pixels, session: session) }
+        let task = Task { await download(master, albumID: covers.albumID, shape: shape, pixels: pixels, session: session, persist: persist) }
         downloads[key] = task
         let file = await task.value
         downloads[key] = nil
         return file
     }
 
-    /// A loop already kept for the album and shape, if one is about as large as asked or larger.
+    /// A loop already kept for the album and shape (either directory, persistent
+    /// first on ties), if one is about as large as asked or larger.
     private func keptLoop(_ albumID: String, shape: Shape, pixels: Int) -> URL? {
         let wanted = Int(Double(min(pixels, MotionArtworkCatalog.largestWidth)) * 0.85)
         let prefix = "\(albumID)-\(shape.rawValue)-"
-        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
-        return files
-            .compactMap { file -> (URL, Int)? in
+        var best: (URL, Int)?
+        for dir in [directory, transientDirectory] {
+            let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+            for file in files {
                 let name = file.deletingPathExtension().lastPathComponent
-                guard file.pathExtension == "mp4", name.hasPrefix(prefix), let width = Int(name.dropFirst(prefix.count)) else { return nil }
-                return (file, width)
+                guard file.pathExtension == "mp4", name.hasPrefix(prefix), let width = Int(name.dropFirst(prefix.count)) else { continue }
+                if width >= wanted, best == nil || width < best!.1 { best = (file, width) }
             }
-            .filter { $0.1 >= wanted }
-            .min { $0.1 < $1.1 }
-            .map { directory.appending(path: $0.0.lastPathComponent) }
+            if transientDirectory == directory { break }
+        }
+        return best?.0
     }
 
-    private func download(_ master: URL, albumID: String, shape: Shape, pixels: Int, session: URLSession) async -> URL? {
+    private func download(_ master: URL, albumID: String, shape: Shape, pixels: Int, session: URLSession, persist: Bool) async -> URL? {
         do {
             let (ladder, _) = try await session.data(from: master)
             let variants = MotionArtworkCatalog.variants(master: master, playlist: String(decoding: ladder, as: UTF8.self))
             guard let variant = MotionArtworkCatalog.pick(variants, pixels: pixels) else {
                 log.error("Animated cover's ladder had no usable rung")
+                AutoMixLog.note("lock-loop fail album=\(albumID) shape=\(shape.rawValue) reason=ladder rungs=\(variants.count)")
                 return nil
             }
             let (media, _) = try await session.data(from: variant.url)
             let mediaText = String(decoding: media, as: UTF8.self)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let destination = directory.appending(path: "\(albumID)-\(shape.rawValue)-\(variant.width).mp4")
+            let destDir = persist ? directory : transientDirectory
+            try FileManager.default.createDirectory(at: destDir, withIntermediateDirectories: true)
+            let destination = destDir.appending(path: "\(albumID)-\(shape.rawValue)-\(variant.width).mp4")
             // The largest rung taken is about 25 MB; anything far past that isn't a cover.
             if let file = MotionArtworkCatalog.singleFile(media: variant.url, playlist: mediaText) {
                 let (temporary, response) = try await session.download(from: file)
@@ -450,19 +468,22 @@ public actor MotionArtwork {
                 let size = (try? temporary.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
                 guard (200..<300).contains(status), size > 0, size < 48 << 20 else {
                     log.error("Animated cover download answered HTTP \(status), \(size) bytes")
+                    AutoMixLog.note("lock-loop fail album=\(albumID) shape=\(shape.rawValue) http=\(status) bytes=\(size)")
                     return nil
                 }
                 try? FileManager.default.removeItem(at: destination)
                 try FileManager.default.moveItem(at: temporary, to: destination)
                 log.info("Kept a \(variant.width)px \(shape.rawValue, privacy: .public) loop, \(size) bytes")
+                AutoMixLog.note("lock-loop kept album=\(albumID) shape=\(shape.rawValue) w=\(variant.width) bytes=\(size)")
                 trim()
                 return destination
             }
             // §82.33: segmented ladder (init + media segments) — concatenated in
             // playlist order they are one playable fragmented MP4. Some albums'
             // editorialVideo moved to segmented encodes; singleFile alone lost them.
-            guard let stitched = try? await stitch(variant.url, playlist: mediaText, session: session) else {
+            guard let stitched = try? await stitch(variant.url, playlist: mediaText, session: session, in: destDir) else {
                 log.error("Animated cover isn't one file and segments did not stitch; keeping the still cover")
+                AutoMixLog.note("lock-loop fail album=\(albumID) shape=\(shape.rawValue) reason=stitch")
                 return nil
             }
             defer { try? FileManager.default.removeItem(at: stitched) }
@@ -471,17 +492,19 @@ public actor MotionArtwork {
             try? FileManager.default.removeItem(at: destination)
             try FileManager.default.moveItem(at: stitched, to: destination)
             log.info("Stitched a \(variant.width)px \(shape.rawValue, privacy: .public) loop, \(size) bytes")
+            AutoMixLog.note("lock-loop stitched album=\(albumID) shape=\(shape.rawValue) w=\(variant.width) bytes=\(size)")
             trim()
             return destination
         } catch {
             _ = failure(error, while: "downloading a loop")
+            AutoMixLog.note("lock-loop fail album=\(albumID) shape=\(shape.rawValue) err=\(error.localizedDescription)")
             return nil
         }
     }
 
     /// Downloads a segmented ladder's init + media segments in playlist order and
     /// concatenates them into one file (§82.33). Same size cap as the single-file path.
-    private func stitch(_ media: URL, playlist: String, session: URLSession) async throws -> URL {
+    private func stitch(_ media: URL, playlist: String, session: URLSession, in dir: URL) async throws -> URL {
         var parts: [URL] = []
         for raw in playlist.split(whereSeparator: \.isNewline) {
             let line = raw.trimmingCharacters(in: .whitespaces)
@@ -497,7 +520,10 @@ public actor MotionArtwork {
             }
         }
         guard !parts.isEmpty else { throw URLError(.badServerResponse) }
-        let temporary = directory.appending(path: "stitch-\(UUID().uuidString).mp4")
+        // Byte-range style misrouted here (same URI repeated): it IS one file —
+        // download it once, never concatenate copies of the whole file (§82.34).
+        if Set(parts).count == 1, let only = parts.first { parts = [only] }
+        let temporary = dir.appending(path: "stitch-\(UUID().uuidString).mp4")
         FileManager.default.createFile(atPath: temporary.path, contents: nil)
         let handle = try FileHandle(forWritingTo: temporary)
         defer { try? handle.close() }
@@ -516,24 +542,32 @@ public actor MotionArtwork {
 
     /// The loop's first frame as an image, for the Lock Screen to show while the loop loads:
     /// kept beside the loops, so it is fetched once per album and shape.
-    public func previewImage(_ covers: Covers, shape: Shape, pixels: Int, allowsCellular: Bool) async -> Data? {
-        let file = directory.appending(path: "\(covers.albumID)-\(shape.rawValue)-preview.jpg")
-        if let kept = try? Data(contentsOf: file), !kept.isEmpty {
-            // §82.32: a kept poster is validated, not trusted — an undecodable or
-            // wrong-aspect file used to poison this shape forever (the system
-            // silently rejects animated artwork whose preview aspect is wrong).
-            if Self.validStill(kept, shape: shape) {
-                touch(file)
-                return kept
+    /// `persist` (§82.34): downloaded songs' posters land in the persistent
+    /// directory; streaming-only posters serve from (and write to) the transient.
+    public func previewImage(_ covers: Covers, shape: Shape, pixels: Int, allowsCellular: Bool, persist: Bool = true) async -> Data? {
+        let name = "\(covers.albumID)-\(shape.rawValue)-preview.jpg"
+        // A kept poster in EITHER directory serves (§82.34) — persistent first.
+        for dir in [directory, transientDirectory] {
+            let file = dir.appending(path: name)
+            if let kept = try? Data(contentsOf: file), !kept.isEmpty {
+                // §82.32: a kept poster is validated, not trusted — an undecodable or
+                // wrong-aspect file used to poison this shape forever (the system
+                // silently rejects animated artwork whose preview aspect is wrong).
+                if Self.validStill(kept, shape: shape) {
+                    touch(file)
+                    return kept
+                }
+                try? FileManager.default.removeItem(at: file)
             }
-            try? FileManager.default.removeItem(at: file)
+            if transientDirectory == directory { break }
         }
+        let file = (persist ? directory : transientDirectory).appending(path: name)
         if let url = covers.preview(shape, pixels: min(max(pixels, 1), MotionArtworkCatalog.largestWidth)) {
             let session = allowsCellular ? anyNetwork : unmetered
             if let (data, response) = try? await session.data(from: url),
                (200..<300).contains((response as? HTTPURLResponse)?.statusCode ?? 0), !data.isEmpty,
                Self.validStill(data, shape: shape) {
-                try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try? data.write(to: file, options: .atomic)
                 return data
             }
@@ -542,7 +576,7 @@ public actor MotionArtwork {
         // poster (§82.32) — better than no Apple shape at all.
         if let loop = keptLoop(covers.albumID, shape: shape, pixels: 1),
            let data = Self.firstFrameJPEG(loop, shape: shape) {
-            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? data.write(to: file, options: .atomic)
             return data
         }
@@ -588,7 +622,10 @@ public actor MotionArtwork {
             guard let values = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]) else { return "0" }
             return "\(values.fileSize ?? 0)x\(Int(values.contentModificationDate?.timeIntervalSince1970 ?? 0))"
         }
-        let preview = directory.appending(path: "\(covers.albumID)-\(shape.rawValue)-preview.jpg")
+        let name = "\(covers.albumID)-\(shape.rawValue)-preview.jpg"
+        let preview = [directory, transientDirectory]
+            .map { $0.appending(path: name) }
+            .first { (try? $0.resourceValues(forKeys: [.fileSizeKey])) != nil } ?? directory.appending(path: name)
         let loop = keptLoop(covers.albumID, shape: shape, pixels: 1).map(stamp) ?? "0"
         return "\(stamp(preview))x\(loop)"
     }
@@ -599,8 +636,14 @@ public actor MotionArtwork {
 
     /// Past the budget, the loops shown longest ago go first.
     private func trim() {
+        trim(directory, budget: budget)
+        // §82.34: streaming-only loops are transient and trimmed tighter.
+        if transientDirectory != directory { trim(transientDirectory, budget: 150 << 20) }
+    }
+
+    private func trim(_ dir: URL, budget: Int) {
         let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey]
-        guard let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys) else { return }
+        guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: keys) else { return }
         var loops = files.filter { ["mp4", "jpg"].contains($0.pathExtension) }.map { file -> (URL, Int, Date) in
             let values = try? file.resourceValues(forKeys: Set(keys))
             return (file, values?.fileSize ?? 0, values?.contentModificationDate ?? .distantPast)

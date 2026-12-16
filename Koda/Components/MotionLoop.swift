@@ -66,8 +66,10 @@ struct MotionLoop: View {
             show(nil)
             return
         }
+        // §82.34: ver una pagina de album no es descargar la cancion — loop a
+        // transitorio (sirve el persistente si la descarga lo dejo guardado).
         let found = await app.motionArtwork.loop(covers, shape: shape, pixels: AnimatedCover.pixels,
-                                                 allowsCellular: setting.allowsCellular)
+                                                 allowsCellular: setting.allowsCellular, persist: false)
         guard !Task.isCancelled else { return }
         show(found)
     }

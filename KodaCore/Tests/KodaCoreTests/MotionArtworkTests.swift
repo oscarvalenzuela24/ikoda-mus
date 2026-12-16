@@ -145,6 +145,19 @@ import Testing
         #expect(MotionArtworkCatalog.singleFile(media: media, playlist: segmented) == nil)
     }
 
+    @Test func aRungWithoutExplicitOffsetsIsStillOneFile() throws {
+        // HLS: @offset es opcional — sin el, el rango sigue al anterior; el MAP sin
+        // @arranca en 0. Con @ explicito la contiguidad se sigue exigiendo (§82.34:
+        // sin esto, ladders enteros no descargaban nunca).
+        let media = URL(string: "https://mvod.itunes.apple.com/itunes-assets/HLSMusic112/v4/7e/P476477099_Anull_video_gr650_sdr_960x960_-.m3u8")!
+        let playlist = "#EXTM3U\n#EXT-X-MAP:URI=\"movie.mp4\",BYTERANGE=\"900\"\n#EXTINF:2,\n#EXT-X-BYTERANGE:100\nmovie.mp4\n#EXTINF:2,\n#EXT-X-BYTERANGE:50@1000\nmovie.mp4\n#EXT-X-ENDLIST\n"
+        let file = try #require(MotionArtworkCatalog.singleFile(media: media, playlist: playlist))
+        #expect(file.lastPathComponent == "movie.mp4")
+        // Y un @ explicito corrido sigue rechazando (no es un todo vale).
+        let gapped = playlist.replacingOccurrences(of: "#EXT-X-BYTERANGE:50@1000", with: "#EXT-X-BYTERANGE:50@900")
+        #expect(MotionArtworkCatalog.singleFile(media: media, playlist: gapped) == nil)
+    }
+
     private func token(_ payload: String) -> String {
         let body = Data(payload.utf8).base64EncodedString()
             .replacingOccurrences(of: "=", with: "").replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")

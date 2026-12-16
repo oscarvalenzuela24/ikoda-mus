@@ -341,12 +341,15 @@ public enum MotionArtworkCatalog {
             let line = raw.trimmingCharacters(in: .whitespaces)
             if line.hasPrefix("#EXT-X-MAP:") {
                 let a = parseAttributes(String(line.dropFirst("#EXT-X-MAP:".count)))
+                // §82.34: MAP BYTERANGE sin @ofrece offset 0 implicito (spec HLS).
                 guard let uri = a["URI"], let url = URL(string: uri, relativeTo: media)?.absoluteURL,
-                      let range = a["BYTERANGE"].flatMap(byteRange), range.offset == 0 else { return nil }
+                      let range = a["BYTERANGE"].flatMap({ byteRange($0, defaultOffset: 0) }), range.offset == 0 else { return nil }
                 files.insert(url)
                 expectedOffset = range.length
             } else if line.hasPrefix("#EXT-X-BYTERANGE:") {
-                guard let range = byteRange(String(line.dropFirst("#EXT-X-BYTERANGE:".count))),
+                // §82.34: sin @ el rango sigue al anterior (optional en la spec);
+                // con @ la contiguidad se sigue verificando exacta.
+                guard let range = byteRange(String(line.dropFirst("#EXT-X-BYTERANGE:".count)), defaultOffset: expectedOffset),
                       range.offset == expectedOffset else { return nil }
                 expectedOffset += range.length
             } else if !line.isEmpty, !line.hasPrefix("#") {
@@ -358,9 +361,11 @@ public enum MotionArtworkCatalog {
         return file
     }
 
-    private static func byteRange(_ value: String) -> (length: Int, offset: Int)? {
+    private static func byteRange(_ value: String, defaultOffset: Int) -> (length: Int, offset: Int)? {
         let parts = value.split(separator: "@")
-        guard parts.count == 2, let length = Int(parts[0]), let offset = Int(parts[1]), length > 0 else { return nil }
+        guard parts.count == 1 || parts.count == 2, let length = Int(parts[0]), length > 0 else { return nil }
+        let offset = parts.count == 2 ? Int(parts[1]) : defaultOffset
+        guard let offset else { return nil }
         return (length, offset)
     }
 
