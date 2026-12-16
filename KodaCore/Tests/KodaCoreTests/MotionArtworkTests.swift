@@ -57,8 +57,9 @@ import Testing
         #expect(MotionArtworkCatalog.covers(in: json, for: song("Espresso", artist: "Vitamin String Quartet", album: "Short n' Sweet")) == nil)
         // A different length is a different recording.
         #expect(MotionArtworkCatalog.covers(in: json, for: song("Espresso", album: "Short n' Sweet", duration: 240)) == nil)
-        // Music videos and songs without an album aren't looked up at all.
-        #expect(MotionArtworkCatalog.covers(in: json, for: song("Espresso", album: "Short n' Sweet", isVideo: true)) == nil)
+        // OMV rows in a queue ARE songs of this album (§82.32): they look up too.
+        // What never looks up is a song without an album.
+        #expect(MotionArtworkCatalog.covers(in: json, for: song("Espresso", album: "Short n' Sweet", isVideo: true))?.albumID == "1752214909")
         #expect(MotionArtworkCatalog.covers(in: json, for: song("Espresso", album: nil)) == nil)
     }
 
@@ -71,6 +72,9 @@ import Testing
         // §82.31: ediciones y feat. sin corchetes se comparan sin la decoracion.
         #expect(MotionArtworkCatalog.album("Short n' Sweet (Deluxe)") == MotionArtworkCatalog.album("Short n' Sweet"))
         #expect(MotionArtworkCatalog.title("Espresso feat. Someone") == MotionArtworkCatalog.title("Espresso"))
+        // §82.32: upload decorations and nested edition+single suffixes.
+        #expect(MotionArtworkCatalog.title("Song (Official Audio)") == "song")
+        #expect(MotionArtworkCatalog.album("X - Single (Deluxe)") == "x")
         #expect(MotionArtworkCatalog.normalized("Man’s Best Friend") == "man s best friend")
     }
 

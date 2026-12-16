@@ -1,4 +1,6 @@
+import AVFoundation
 import Foundation
+import ImageIO
 import os
 
 private let log = Logger(subsystem: "Koda", category: "MotionArtwork")
@@ -57,9 +59,6 @@ public actor MotionArtwork {
     /// without one is asked again after two weeks, in case one was added.
     static let foundFor: TimeInterval = 180 * 86400
     static let missingFor: TimeInterval = 14 * 86400
-    /// A search that matched NOTHING (bad metadata, ranking) is re-asked after an hour,
-    /// not two weeks: the metadata may be enriched by then (§82.31).
-    static let missFor: TimeInterval = 3600
 
     public init(directory: URL, budget: Int = 500 << 20, findAlbum: AlbumFinder? = nil) {
         self.directory = directory
@@ -69,8 +68,10 @@ public actor MotionArtwork {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.allowsConstrainedNetworkAccess = false
             configuration.allowsExpensiveNetworkAccess = allowsCellular
-            configuration.timeoutIntervalForRequest = 10
-            configuration.timeoutIntervalForResource = 60
+            // §82.32: the web token's script bundle is ~3.4 MB; 10 s starved it on
+            // slower links and every lookup re-paid (and re-failed) the scrape.
+            configuration.timeoutIntervalForRequest = 30
+            configuration.timeoutIntervalForResource = 120
             configuration.httpCookieAcceptPolicy = .never
             return URLSession(configuration: configuration)
         }
@@ -105,8 +106,9 @@ public actor MotionArtwork {
         if let known = lookups[song.id], known.until > .now, let covers = known.covers { return .found(covers) }
         // Another song from the same album already settled it: the cover (or its
         // definitive absence) is the album's, and a verified album answer beats a
-        // per-song nil learned earlier from worse metadata (§82.31).
-        if let album = song.album?.id, let known = lookups[Self.albumKey(album)], known.until > .now {
+        // per-song nil learned earlier from worse metadata (§82.31). Empty album ids
+        // (imports) never key the shared album slot (§82.32).
+        if let album = song.album?.id, !album.isEmpty, let known = lookups[Self.albumKey(album)], known.until > .now {
             if let covers = known.covers {
                 remember(song.id, known)
                 return .found(covers)
@@ -123,7 +125,7 @@ public actor MotionArtwork {
         // Album missing, or present with an empty title (imports build title: ""):
         // ask YouTube for the album. A finder nil is NOT proof of a lone upload (the
         // panel may simply lack the album link), so it stays uncached as `.retry`.
-        if MotionArtworkCatalog.normalized(song.album?.title ?? "").isEmpty, !song.isVideo, let findAlbum {
+        if MotionArtworkCatalog.normalized(song.album?.title ?? "").isEmpty, let findAlbum {
             let found: AlbumRef?
             do { found = try await findAlbum(song.id) } catch { return .retry }
             guard let album = found else { return .retry }
@@ -136,7 +138,7 @@ public actor MotionArtwork {
                 return .none
             }
         }
-        guard MotionArtworkCatalog.isLookable(song) else { return song.isVideo ? .none : .retry }
+        guard MotionArtworkCatalog.isLookable(song) else { return .retry }
         if let running = inFlight[song.id] { return await running.value }
         let task = Task { await lookUp(song, session: allowsCellular ? anyNetwork : unmetered) }
         inFlight[song.id] = task
@@ -164,11 +166,13 @@ public actor MotionArtwork {
 
     private enum Outcome {
         case found(Covers)
-        /// The exact recording matched, but its album publishes no motion art:
-        /// definitive, remembered per song and per album (missingFor).
+        /// The exact recording matched (in EITHER stage), but its album publishes no
+        /// motion art: definitive, remembered per song and per album (missingFor).
         case definitiveNone
-        /// The search ran and nothing matched (metadata miss): remembered briefly.
-        case shortNone
+        /// The searches ran and nothing matched (metadata miss): NOT a conclusion.
+        /// Never cached (§82.32): the 1-hour cache of §82.31 locked a song out of
+        /// Apple art for an hour per miss with no retry — reported on device.
+        case metadataMiss
         /// Transient (network policy, failure in quiet period): ask again later.
         case retry
     }
@@ -178,34 +182,39 @@ public actor MotionArtwork {
         case .found(let covers):
             let lookup = Lookup(covers: covers, until: .now + Self.foundFor)
             remember(song.id, lookup)
-            if let album = song.album?.id { remember(Self.albumKey(album), lookup) }
+            if let album = song.album?.id, !album.isEmpty { remember(Self.albumKey(album), lookup) }
             log.info("Animated cover found for \(song.title, privacy: .public)")
+            AutoMixLog.note("lock-art found title=\(song.title) album=\(covers.albumID) shapes=\(covers.masters.keys.map(\.rawValue).sorted().joined(separator: ","))")
             return .found(covers)
         case .definitiveNone:
             let lookup = Lookup(covers: nil, until: .now + Self.missingFor)
             remember(song.id, lookup)
-            if let album = song.album?.id { remember(Self.albumKey(album), lookup) }
+            if let album = song.album?.id, !album.isEmpty { remember(Self.albumKey(album), lookup) }
             log.info("No animated cover (album matched) for \(song.title, privacy: .public)")
+            AutoMixLog.note("lock-art definitive-none title=\(song.title)")
             return .none
-        case .shortNone:
-            remember(song.id, Lookup(covers: nil, until: .now + Self.missFor))
-            log.info("No catalogue match for \(song.title, privacy: .public); re-asked soon")
-            return .none
+        case .metadataMiss:
+            log.info("No catalogue match for \(song.title, privacy: .public); uncached")
+            AutoMixLog.note("lock-art metadata-miss title=\(song.title) album=\(song.album?.title ?? "-") artist=\(song.artistLine)")
+            return .retry
         case .retry:
+            AutoMixLog.note("lock-art retry title=\(song.title)")
             return .retry
         }
     }
 
     private func search(_ song: Song, session: URLSession) async -> Outcome {
-        // Stage 1: title + artist. Stage 2 (§82.31): album in the term, wider limit —
-        // only when stage 1 matched nothing at all (a matched-but-motionless album is
-        // a definitive none and skips stage 2).
+        // Stage 1: title + artist. Stage 2 (§82.31): album in the term, wider limit.
+        // §82.32: stage 2 runs whenever stage 1 found no covers — a stage-1 match on
+        // the motionless single must not short-circuit the motion album at rank 11+.
+        // Definitive only after BOTH stages matched something without motion art.
+        var matched = false
         for url in [MotionArtworkCatalog.searchURL(for: song), MotionArtworkCatalog.albumSearchURL(for: song)] {
             guard let url else { continue }
             switch await catalogue(url, session: session) {
             case .json(let json):
                 if let covers = MotionArtworkCatalog.covers(in: json, for: song) { return .found(covers) }
-                if MotionArtworkCatalog.hasMatch(in: json, for: song) { return .definitiveNone }
+                if MotionArtworkCatalog.hasMatch(in: json, for: song) { matched = true }
             case .notNow:
                 return .retry
             case .failed(let retryAfter):
@@ -213,7 +222,7 @@ public actor MotionArtwork {
                 return .retry
             }
         }
-        return .shortNone
+        return matched ? .definitiveNone : .metadataMiss
     }
 
     /// How long to stay quiet after a failed search: Apple's Retry-After when it sends
@@ -439,16 +448,78 @@ public actor MotionArtwork {
     public func previewImage(_ covers: Covers, shape: Shape, pixels: Int, allowsCellular: Bool) async -> Data? {
         let file = directory.appending(path: "\(covers.albumID)-\(shape.rawValue)-preview.jpg")
         if let kept = try? Data(contentsOf: file), !kept.isEmpty {
-            touch(file)
-            return kept
+            // §82.32: a kept poster is validated, not trusted — an undecodable or
+            // wrong-aspect file used to poison this shape forever (the system
+            // silently rejects animated artwork whose preview aspect is wrong).
+            if Self.validStill(kept, shape: shape) {
+                touch(file)
+                return kept
+            }
+            try? FileManager.default.removeItem(at: file)
         }
-        guard let url = covers.preview(shape, pixels: min(max(pixels, 1), MotionArtworkCatalog.largestWidth)) else { return nil }
-        let session = allowsCellular ? anyNetwork : unmetered
-        guard let (data, response) = try? await session.data(from: url),
-              (200..<300).contains((response as? HTTPURLResponse)?.statusCode ?? 0), !data.isEmpty else { return nil }
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try? data.write(to: file, options: .atomic)
-        return data
+        if let url = covers.preview(shape, pixels: min(max(pixels, 1), MotionArtworkCatalog.largestWidth)) {
+            let session = allowsCellular ? anyNetwork : unmetered
+            if let (data, response) = try? await session.data(from: url),
+               (200..<300).contains((response as? HTTPURLResponse)?.statusCode ?? 0), !data.isEmpty,
+               Self.validStill(data, shape: shape) {
+                try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                try? data.write(to: file, options: .atomic)
+                return data
+            }
+        }
+        // No (usable) template: the first frame of an already-kept loop IS the
+        // poster (§82.32) — better than no Apple shape at all.
+        if let loop = keptLoop(covers.albumID, shape: shape, pixels: 1),
+           let data = Self.firstFrameJPEG(loop, shape: shape) {
+            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try? data.write(to: file, options: .atomic)
+            return data
+        }
+        return nil
+    }
+
+    /// A decodable still at (about) the shape's aspect — the system's one contract
+    /// for preview frames (§82.32).
+    private static func validStill(_ data: Data, shape: Shape) -> Bool {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
+              let w = props[kCGImagePropertyPixelWidth as String] as? Int,
+              let h = props[kCGImagePropertyPixelHeight as String] as? Int, w > 0, h > 0 else { return false }
+        let ratio = Double(w) / Double(h)
+        return abs(ratio - shape.aspect) / shape.aspect <= 0.02
+    }
+
+    private static func firstFrameJPEG(_ loop: URL, shape: Shape) -> Data? {
+        let asset = AVURLAsset(url: loop)
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        guard let cg = try? generator.copyCGImage(at: .zero, actualTime: nil) else { return nil }
+        let out = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(out, "public.jpeg" as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(dest, cg, nil)
+        guard CGImageDestinationFinalize(dest) else { return nil }
+        let data = out as Data
+        return validStill(data, shape: shape) ? data : nil
+    }
+
+    /// Whether a loop file for this shape is already kept (any size).
+    public func hasKeptLoop(_ covers: Covers, shape: Shape) -> Bool {
+        keptLoop(covers.albumID, shape: shape, pixels: 1) != nil
+    }
+
+    /// Stamp of the kept poster+loop behind a shape, for the animated artworkID
+    /// (§82.32): the system re-asks handlers only when the ID changes, so the ID
+    /// must change exactly when usable assets land (mus learned this empirically).
+    public func assetStamp(_ covers: Covers, shape: Shape) -> String {
+        func stamp(_ file: URL) -> String {
+            guard let values = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]) else { return "0" }
+            return "\(values.fileSize ?? 0)x\(Int(values.contentModificationDate?.timeIntervalSince1970 ?? 0))"
+        }
+        let preview = directory.appending(path: "\(covers.albumID)-\(shape.rawValue)-preview.jpg")
+        let loop = keptLoop(covers.albumID, shape: shape, pixels: 1).map(stamp) ?? "0"
+        return "\(stamp(preview))x\(loop)"
     }
 
     private func touch(_ file: URL) {
@@ -481,8 +552,27 @@ public actor MotionArtwork {
         guard !lookupsLoaded else { return }
         lookupsLoaded = true
         guard let data = try? Data(contentsOf: lookupsFile),
-              let saved = try? JSONDecoder().decode([String: Lookup].self, from: data) else { return }
+              let saved = try? JSONDecoder().decode([String: Lookup].self, from: data) else {
+            Self.markLookupsPurged(directory: directory)
+            return
+        }
         lookups = saved.filter { $0.value.until > .now }
+        // §82.32: nils written before the outcome split (14 days for EVERY miss)
+        // are dropped once — positives stay. A sidecar version marks it done, so
+        // definitive nils written by current code are never purged again.
+        if (try? String(contentsOf: Self.lookupsVersionFile(directory: directory), encoding: .utf8)) != "2" {
+            lookups = lookups.filter { $0.value.covers != nil }
+            Self.markLookupsPurged(directory: directory)
+        }
+    }
+
+    private static func lookupsVersionFile(directory: URL) -> URL {
+        directory.appending(path: "lookups.version")
+    }
+
+    private static func markLookupsPurged(directory: URL) {
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try? "2".write(to: lookupsVersionFile(directory: directory), atomically: true, encoding: .utf8)
     }
 
     private func remember(_ songID: String, _ lookup: Lookup) {

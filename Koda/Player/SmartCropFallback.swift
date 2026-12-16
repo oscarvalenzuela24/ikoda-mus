@@ -112,9 +112,25 @@ enum SmartCropFallback {
             }
         }
         return [
-            MPNowPlayingInfoProperty1x1AnimatedArtwork: makeLazy(id: "smartcrop-\(hash)-square", song: song, shape: .square, hash: hash),
-            MPNowPlayingInfoProperty3x4AnimatedArtwork: makeLazy(id: "smartcrop-\(hash)-tall", song: song, shape: .tall, hash: hash),
+            MPNowPlayingInfoProperty1x1AnimatedArtwork: makeLazy(id: "smartcrop-\(hash)-square-\(assetStamp(hash: hash, shape: .square))", song: song, shape: .square, hash: hash),
+            MPNowPlayingInfoProperty3x4AnimatedArtwork: makeLazy(id: "smartcrop-\(hash)-tall-\(assetStamp(hash: hash, shape: .tall))", song: song, shape: .tall, hash: hash),
         ]
+    }
+
+    /// Sello del clip en disco para el artworkID (§82.32, como Apple): el sistema
+    /// solo re-pregunta cuando el ID cambia; provisional→final cambia el nombre
+    /// (_a→_b) y por tanto el sello. Sin clip todavia, "none" (cambia al generarse).
+    private static func assetStamp(hash: String, shape: MotionArtwork.Shape) -> String {
+        let names: [String] = shape == .tall
+            ? ["art-\(hash)_3x4v16b.mp4", "art-\(hash)_3x4v16a.mp4"]
+            : ["art-\(hash)_1x1v3.mp4"]
+        for name in names {
+            let file = directory.appendingPathComponent(name)
+            if let values = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]) {
+                return "\(name)-\(values.fileSize ?? 0)x\(Int(values.contentModificationDate?.timeIntervalSince1970 ?? 0))"
+            }
+        }
+        return "none"
     }
 
     nonisolated private static func previewImage(for song: Song, shape: MotionArtwork.Shape, hash: String) async -> UIImage? {

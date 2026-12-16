@@ -69,10 +69,11 @@ public enum MotionArtworkCatalog {
         return components?.url
     }
 
-    /// Only songs from an album are looked up: a music video or an upload has no album
-    /// whose cover could be the one playing, and a near miss would show someone else's art.
+    /// Only songs from an album are looked up: without an album there is no cover to
+    /// show, and a near miss would show someone else's art. A video row that IS a song
+    /// of an album (OMV/ASV rows in queues) counts (§82.32): the cover is the album's.
     static func isLookable(_ song: Song) -> Bool {
-        guard !song.isVideo, let album = song.album?.title, !normalized(album).isEmpty else { return false }
+        guard let album = song.album?.title, !normalized(album).isEmpty else { return false }
         return !normalized(song.title).isEmpty && !normalized(song.artistLine).isEmpty
     }
 
@@ -84,7 +85,9 @@ public enum MotionArtworkCatalog {
     /// doesn't, and the cover is the ALBUM's, so a same-title/artist/album match at ±30 s
     /// still lends the right album's art. Title+artist+album must agree in both passes.
     public static func covers(in json: JSON, for song: Song) -> Covers? {
-        for tolerance in [8.0, 30.0] {
+        // §82.32: relaxed pass widened to ±60 s — title+artist+album exact already pin
+        // this recording's album; lengths beyond that are a different cut.
+        for tolerance in [8.0, 60.0] {
             if let covers = covers(in: json, for: song, tolerance: tolerance) { return covers }
         }
         return nil
@@ -103,11 +106,16 @@ public enum MotionArtworkCatalog {
             var previews: [Shape: String] = [:]
             for (shape, keys) in [(Shape.square, ["motionDetailSquare", "motionSquareVideo1x1"]),
                                   (Shape.tall, ["motionDetailTall", "motionTallVideo3x4"])] {
+                // Master and poster independently (§82.32): one key may carry the
+                // video without a previewFrame while the other carries both.
                 for key in keys {
-                    guard let url = video[key]["video"].string.flatMap(URL.init(string:)), isMediaURL(url) else { continue }
-                    masters[shape] = url
-                    previews[shape] = video[key]["previewFrame"]["url"].string
-                    break
+                    if masters[shape] == nil,
+                       let url = video[key]["video"].string.flatMap(URL.init(string:)), isMediaURL(url) {
+                        masters[shape] = url
+                    }
+                    if previews[shape] == nil {
+                        previews[shape] = video[key]["previewFrame"]["url"].string
+                    }
                 }
             }
             // Con tall basta: hay albumes cuyo editorialVideo solo trae la
@@ -126,7 +134,7 @@ public enum MotionArtworkCatalog {
         let songs = json["resources"]["songs"]
         for result in json["results"]["songs"]["data"].array {
             guard let id = result["id"].string else { continue }
-            if matches(song, songs[id]["attributes"], tolerance: 30) { return true }
+            if matches(song, songs[id]["attributes"], tolerance: 60) { return true }
         }
         return false
     }
@@ -185,13 +193,16 @@ public enum MotionArtworkCatalog {
     }
 
     /// One service writes "(feat. X)" into the title and the other doesn't; §82.31 also
-    /// strips the unbracketed trailing "feat. X" form. "(Live)" deliberately stays: a
-    /// live recording is a different recording.
+    /// strips the unbracketed trailing "feat. X" form. §82.32: trailing upload/
+    /// soundtrack decorations go too ("(Official Audio)", "(From …)", "(Radio Edit)",
+    /// "(Remix)"…). "(Live)" deliberately stays: a live recording is different.
     static func title(_ value: String) -> String {
         let stripped = value
             .replacingOccurrences(of: #"\s*[\(\[](?:feat\.?|ft\.?|featuring|with)\s[^\)\]]*[\)\]]"#,
                                   with: "", options: [.regularExpression, .caseInsensitive])
             .replacingOccurrences(of: #"\s+(?:feat\.?|ft\.?|featuring)\s+.+$"#,
+                                  with: "", options: [.regularExpression, .caseInsensitive])
+            .replacingOccurrences(of: #"(?:\s*[\(\[][^\)\]]*(?:\bfrom\b|official|radio edit|remix|soundtrack|audio|video|lyric)[^\)\]]*[\)\]])+\s*$"#,
                                   with: "", options: [.regularExpression, .caseInsensitive])
         return normalized(stripped)
     }
@@ -201,11 +212,16 @@ public enum MotionArtworkCatalog {
     /// are stripped on BOTH sides, so "X (Deluxe)" on YouTube still finds the standard
     /// album's motion art on Apple (same artwork); Single/EP stripping is now
     /// case-insensitive too. A different album NAME still never matches.
+    /// §82.32: applied to a fixpoint ("X - Single (Deluxe)" → edition off, then Single)
+    /// and "(EP)"/"(Single)"/"(Remaster)"/soundtrack suffixes count as editions too.
     static func album(_ value: String) -> String {
-        let stripped = value
-            .replacingOccurrences(of: #"\s+-\s+(?:Single|EP)\s*$"#, with: "", options: [.regularExpression, .caseInsensitive])
-            .replacingOccurrences(of: #"\s*[\(\[][^\)\]]*(?:edition|deluxe|special|expanded|anniversary|remastered|collector|clean|explicit|version)[^\)\]]*[\)\]]\s*$"#,
-                                  with: "", options: [.regularExpression, .caseInsensitive])
+        var stripped = value
+        for _ in 0..<2 {
+            stripped = stripped
+                .replacingOccurrences(of: #"\s*[\(\[][^\)\]]*(?:edition|deluxe|special|expanded|anniversary|remaster|collector|clean|explicit|version|single|ep|soundtrack)[^\)\]]*[\)\]]\s*$"#,
+                                      with: "", options: [.regularExpression, .caseInsensitive])
+                .replacingOccurrences(of: #"\s+-\s+(?:Single|EP)\s*$"#, with: "", options: [.regularExpression, .caseInsensitive])
+        }
         return normalized(stripped)
     }
 
@@ -337,7 +353,9 @@ public enum MotionArtworkCatalog {
 
     /// The web player's script bundle, named in its page.
     static func scriptPath(inPage html: String) -> String? {
-        html.firstMatch(of: /\/assets\/[^"'<>\s]*index[^"'<>\s]*\.js/).map { String($0.output) }
+        if let found = html.firstMatch(of: /\/assets\/[^"'<>\s]*index[^"'<>\s]*\.js/).map({ String($0.output) }) { return found }
+        // §82.32: bundle renamed without "index" — the page's first module script.
+        return html.firstMatch(of: /\/assets\/[^"'<>\s]+\.js/).map { String($0.output) }
     }
 
     /// The anonymous token Music on the web reads the catalogue with, from its script bundle.

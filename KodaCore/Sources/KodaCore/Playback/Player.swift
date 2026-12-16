@@ -1810,16 +1810,21 @@ public final class Player {
                 // fuera — nunca parche; una clave vieja (Smart Crop de una pasada)
                 // no puede sobrevivir a una publicacion mas nueva que la omite.
                 for key in MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys { info.removeValue(forKey: key) }
+                var inserted = 0
                 for (key, artwork) in publication.artwork where MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys.contains(key) {
                     info[key] = artwork
+                    inserted += 1
                 }
                 MPNowPlayingInfoCenter.default().nowPlayingInfo = info
-                nowPlayingAnimatedPending = publication.applePending
+                // §82.32: si el sistema no acepta ninguna clave de esta publicacion,
+                // queda pendiente y se reintenta — nunca se pierde en silencio.
+                nowPlayingAnimatedPending = publication.applePending || (inserted == 0 && !publication.artwork.isEmpty)
+                AutoMixLog.note("lock-art merge song=\(song.title) ids=[\(publication.artwork.values.map(\.artworkID).joined(separator: ","))] inserted=\(inserted) pending=\(nowPlayingAnimatedPending)")
                 // Apple quedo pendiente por un fallo transitorio de la busqueda:
                 // re-preguntar unas veces en ESTA reproduccion en vez de dejar el
                 // Smart Crop puesto para siempre (§82.31). La generacion protege:
                 // si algo mas fresco pidio el loader, este reintento no dispara.
-                if publication.applePending, nowPlayingAnimatedAttempts < 4 {
+                if nowPlayingAnimatedPending, nowPlayingAnimatedAttempts < 4 {
                     nowPlayingAnimatedAttempts += 1
                     Task {
                         try? await Task.sleep(for: .seconds(25))

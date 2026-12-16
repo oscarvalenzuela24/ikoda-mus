@@ -288,8 +288,21 @@ enum LockScreenAnimatedArt {
                 for (shape, key) in [(MotionArtwork.Shape.square, MPNowPlayingInfoProperty1x1AnimatedArtwork),
                                      (MotionArtwork.Shape.tall, MPNowPlayingInfoProperty3x4AnimatedArtwork)] {
                     guard covers.masters[shape] != nil else { continue }
-                    if await app.motionArtwork.previewImage(covers, shape: shape, pixels: 720, allowsCellular: setting.allowsCellular) != nil {
-                        out[key] = make(covers, shape: shape, motion: app.motionArtwork, allowsCellular: setting.allowsCellular)
+                    let poster = await app.motionArtwork.previewImage(covers, shape: shape, pixels: 720, allowsCellular: setting.allowsCellular)
+                    // §82.32: un loop ya guardado tambien habilita la forma (el
+                    // sistema muestra el video; y previewImage ya intentó sacar
+                    // su primer fotograma como poster).
+                    if poster != nil || await app.motionArtwork.hasKeptLoop(covers, shape: shape) {
+                        let stamp = await app.motionArtwork.assetStamp(covers, shape: shape)
+                        out[key] = make(covers, shape: shape, stamp: stamp, motion: app.motionArtwork, allowsCellular: setting.allowsCellular)
+                        // El loop se calienta AHORA en primer plano (§82.32): si el
+                        // sistema lo pide bloqueado, que encuentre el fichero en
+                        // disco y no dispare la descarga completa en el handler.
+                        let motion = app.motionArtwork
+                        let allowsCellular = setting.allowsCellular
+                        Task.detached(priority: .utility) {
+                            _ = await motion.loop(covers, shape: shape, pixels: 1080, allowsCellular: allowsCellular)
+                        }
                     } else {
                         applePending = true
                     }
@@ -316,9 +329,12 @@ enum LockScreenAnimatedArt {
     }
 
     /// The system calls both handlers on its own queues, so they are made outside the main actor.
-    nonisolated private static func make(_ covers: MotionArtwork.Covers, shape: MotionArtwork.Shape, motion: MotionArtwork,
+    nonisolated private static func make(_ covers: MotionArtwork.Covers, shape: MotionArtwork.Shape, stamp: String, motion: MotionArtwork,
                                          allowsCellular: Bool) -> MPMediaItemAnimatedArtwork {
-        MPMediaItemAnimatedArtwork(artworkID: "\(covers.albumID)-\(shape.rawValue)") { size, completion in
+        // El artworkID encapsula los assets (§82.32): el sistema solo re-pregunta
+        // los handlers cuando el ID cambia — un ID estable congela la primera
+        // resolucion (incluidos sus nil) para siempre.
+        MPMediaItemAnimatedArtwork(artworkID: "\(covers.albumID)-\(shape.rawValue)-\(stamp)") { size, completion in
             let reply = Reply(send: completion)
             let pixels = Int(max(size.width, size.height * shape.aspect).rounded())
             Task {
