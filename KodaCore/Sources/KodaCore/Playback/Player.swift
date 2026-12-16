@@ -819,11 +819,16 @@ public final class Player {
     private func applyLoudness(_ loudnessDb: Double?) {
         currentLoudnessDb = loudnessDb
         if normalizesVolume, let db = loudnessDb {
-            // db>0 baja (como siempre, suelo -8 dB); db<0 sube hasta +4 dB.
-            // El techo de subida respeta el preamp del EQ activo: con EQ puesto
-            // el tap ya recorta su pico, asi que el conjunto nunca pasa de 0 dBFS
-            // por esta via (el preamp es el margen garantizado).
-            let cut = db > 0 ? Float(max(0.4, pow(10, -db / 20))) : Float(min(pow(10, -db / 20), 1.585))
+            // db>0 baja (como siempre, suelo -8 dB); db<0 sube hasta +4 dB PERO
+            // nunca por encima de 1/preamp del EQ activo: el cap fijo anterior
+            // (x1.585) con un preset de preamp ~0.7 subia el pico +0.85 dB sobre
+            // el master (clip tras el tap). Ahora el conjunto pico <= master.
+            let boostCap: Float = {
+                guard equalizer != .off,
+                      let design = Equalizer.design(equalizer.gains, sampleRate: 48_000) else { return 1.585 }
+                return min(1.585, 1 / max(0.05, design.preamp))
+            }()
+            let cut = db > 0 ? Float(max(0.4, pow(10, -db / 20))) : Float(min(pow(10, -db / 20), Double(boostCap)))
             baseVolume = volume * cut
         } else {
             baseVolume = volume

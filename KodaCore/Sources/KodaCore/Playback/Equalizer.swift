@@ -81,7 +81,10 @@ public enum EqualizerPreset: String, CaseIterable, Identifiable, Sendable {
         // supuesto pico fantasma del shelf de 32 Hz NO reproduce en este codigo
         // (verificado aislado y en conjunto a 44.1k/48k). Los graves viven en
         // 64/125 por acustica de cada aparato, no por ningun artefacto.
-        case .qcyH3s: [1, 3, 1, -3, 1, 2.5, -1, 2, 1.5, 2]
+        // REC-R (§82.25): el pico de 64Hz+1k cobraba el preamp entero; aplanar
+        // ambos baja el pico a ~2.15 y devuelve +1.0 dB a todo (los graves
+        // absolutos no bajan: el preamp devuelto supera el recorte de banda).
+        case .qcyH3s: [1, 2, 1, -3, 1, 2, -1, 1.5, 1.5, 2]
         case .soundcoreV20i: [-2, 2, 3, -1, 0, 3, 2, 2, 3, 3]
         case .jetta2016: [-2, 3, 3, 0, -1, 1.5, 2, 2.5, 3, 2]
         }
