@@ -39,10 +39,14 @@ public enum ExternalPlaybackCommand: Sendable {
 public struct AnimatedArtworkPublication {
     public var artwork: [String: MPMediaItemAnimatedArtwork]
     public var applePending: Bool
+    /// Diagnostico para automix.log (§82.32): que fuente puso cada forma
+    /// ("apple-tall,smart-square") — el artworkID no es legible una vez creado.
+    public var debugSources: String
 
-    public init(artwork: [String: MPMediaItemAnimatedArtwork], applePending: Bool) {
+    public init(artwork: [String: MPMediaItemAnimatedArtwork], applePending: Bool, debugSources: String = "") {
         self.artwork = artwork
         self.applePending = applePending
+        self.debugSources = debugSources
     }
 }
 
@@ -1819,7 +1823,7 @@ public final class Player {
                 // §82.32: si el sistema no acepta ninguna clave de esta publicacion,
                 // queda pendiente y se reintenta — nunca se pierde en silencio.
                 nowPlayingAnimatedPending = publication.applePending || (inserted == 0 && !publication.artwork.isEmpty)
-                AutoMixLog.note("lock-art merge song=\(song.title) ids=[\(publication.artwork.values.map(\.artworkID).joined(separator: ","))] inserted=\(inserted) pending=\(nowPlayingAnimatedPending)")
+                AutoMixLog.note("lock-art merge song=\(song.title) src=[\(publication.debugSources)] inserted=\(inserted) pending=\(nowPlayingAnimatedPending)")
                 // Apple quedo pendiente por un fallo transitorio de la busqueda:
                 // re-preguntar unas veces en ESTA reproduccion en vez de dejar el
                 // Smart Crop puesto para siempre (§82.31). La generacion protege:

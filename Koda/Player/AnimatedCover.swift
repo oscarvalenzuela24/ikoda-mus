@@ -272,6 +272,7 @@ enum LockScreenAnimatedArt {
         // v16 + finalizacion en primer plano §82.27): jamas el album entero con
         // blur como final. Con Animated Art apagado, Smart Crop manda solo.
         var applePending = false
+        var sources: [String] = []
         if setting != .off {
             // coversOutcome distingue (§82.31): encontrado / ninguno definitivo /
             // reintentable. Lo reintentable (sin red permitida, fallo en su periodo
@@ -295,6 +296,7 @@ enum LockScreenAnimatedArt {
                     if poster != nil || await app.motionArtwork.hasKeptLoop(covers, shape: shape) {
                         let stamp = await app.motionArtwork.assetStamp(covers, shape: shape)
                         out[key] = make(covers, shape: shape, stamp: stamp, motion: app.motionArtwork, allowsCellular: setting.allowsCellular)
+                        sources.append("apple-\(shape.rawValue)")
                         // El loop se calienta AHORA en primer plano (§82.32): si el
                         // sistema lo pide bloqueado, que encuentre el fichero en
                         // disco y no dispare la descarga completa en el handler.
@@ -322,10 +324,11 @@ enum LockScreenAnimatedArt {
         if app.settings.smartArtworkEnabled, !song.isVideo, song.artwork != nil {
             for (key, art) in SmartCropFallback.lockArtwork(for: song) where out[key] == nil {
                 out[key] = art
+                sources.append(key == MPNowPlayingInfoProperty1x1AnimatedArtwork ? "smart-square" : "smart-tall")
             }
         }
         #endif
-        return AnimatedArtworkPublication(artwork: out, applePending: applePending)
+        return AnimatedArtworkPublication(artwork: out, applePending: applePending, debugSources: sources.joined(separator: ","))
     }
 
     /// The system calls both handlers on its own queues, so they are made outside the main actor.
