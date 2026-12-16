@@ -37,6 +37,7 @@ final class TransitionDSP: @unchecked Sendable {
     private var version = -1
     private var sampleRate: Double = 44_100
     private var isFloat = true
+    private var isInt16 = false
     private var highPassStages: [[Biquad]] = []
     private var lowPassStage: [Biquad] = []
     private var highPassOn = false
@@ -47,6 +48,10 @@ final class TransitionDSP: @unchecked Sendable {
     private var equalizerVersion = -1
     private var equalizer: Equalizer.Design?
     private var equalizerStages: [[Biquad]] = []
+    /// Buffers Float temporales cuando la entrada es SInt16: se procesa fuera
+    /// de la lista (nunca reinterpretar el buffer int16 como Float) y se
+    /// reconvierte al salir de process(). Render-thread only.
+    private var int16Scratch: [Float] = []
 
     init(label: String) {
         self.label = label
@@ -166,6 +171,12 @@ final class TransitionDSP: @unchecked Sendable {
         sampleRate = format.mSampleRate > 0 ? format.mSampleRate : 44_100
         isFloat = format.mFormatID == kAudioFormatLinearPCM && format.mFormatFlags & kAudioFormatFlagIsFloat != 0
             && format.mBitsPerChannel == 32
+        // SInt16 tambien se procesa (con conversion en el bucle): pasarlo seco
+        // en silencio hacia que TODO preset sonara igual (EQ aparentemente
+        // aplicado pero inaudible). Cualquier otro formato sigue dry.
+        isInt16 = format.mFormatID == kAudioFormatLinearPCM
+            && format.mFormatFlags & kAudioFormatFlagIsFloat == 0
+            && format.mBitsPerChannel == 16
         let channels = Int(format.mChannelsPerFrame)
         highPassStages = (0..<channels).map { _ in [Biquad(), Biquad()] }
         lowPassStage = (0..<channels).map { _ in Biquad() }
@@ -189,13 +200,43 @@ final class TransitionDSP: @unchecked Sendable {
             automation = fresh.0
             version = fresh.1
         }
-        guard isFloat, frames > 0, range.start.isValid else { return }
+        guard isFloat || isInt16, frames > 0, range.start.isValid else { return }
         // The list's buffers sit inline after its count; read them in place (the CoreAudio
         // overlay's UnsafeMutableAudioBufferListPointer isn't in every SDK this builds with).
         let offset = MemoryLayout<AudioBufferList>.offset(of: \AudioBufferList.mBuffers) ?? MemoryLayout<UInt32>.stride * 2
         let first = UnsafeMutableRawPointer(list).advanced(by: offset).assumingMemoryBound(to: AudioBuffer.self)
         let buffers = UnsafeMutableBufferPointer(start: first, count: Int(list.pointee.mNumberBuffers))
-        applyEqualizer(buffers, frames: frames)
+        // Buffers de trabajo Float: directos, o vistas sobre el scratch cuando
+        // la entrada es SInt16 (nunca reinterpretar int16 como Float). La
+        // reconversion ocurre tras el meter, al final de process().
+        let workBuffers: [UnsafeMutableBufferPointer<Float>]
+        if isInt16 {
+            var total = 0
+            for buffer in buffers { total += Int(buffer.mDataByteSize) / MemoryLayout<Int16>.size }
+            if int16Scratch.count < total { int16Scratch = [Float](repeating: 0, count: total) }
+            var offsetF = 0
+            for buffer in buffers {
+                guard let data = buffer.mData?.assumingMemoryBound(to: Int16.self) else { continue }
+                let n = Int(buffer.mDataByteSize) / MemoryLayout<Int16>.size
+                for i in 0..<n { int16Scratch[offsetF + i] = Float(data[i]) / 32768 }
+                offsetF += n
+            }
+            var views: [UnsafeMutableBufferPointer<Float>] = []
+            var cursor = 0
+            for buffer in buffers {
+                let n = Int(buffer.mDataByteSize) / MemoryLayout<Int16>.size
+                views.append(UnsafeMutableBufferPointer(start: &int16Scratch[cursor], count: n))
+                cursor += n
+            }
+            workBuffers = views
+        } else {
+            workBuffers = buffers.map { buffer in
+                UnsafeMutableBufferPointer(start: buffer.mData?.assumingMemoryBound(to: Float.self),
+                                           count: Int(buffer.mDataByteSize) / MemoryLayout<Float>.size)
+            }
+        }
+        let workStrides: [Int] = buffers.map { Int($0.mNumberChannels) }
+        applyEqualizer(workBuffers, strides: workStrides, frames: frames)
         let start = range.start.seconds
         // Item seconds per frame: faster than 1 / sampleRate while the song plays sped up.
         let step = range.duration.isValid && range.duration.seconds > 0 ? range.duration.seconds / Double(frames) : 1 / sampleRate
@@ -211,12 +252,12 @@ final class TransitionDSP: @unchecked Sendable {
                 let t = start + Double(frame) * step
                 let gainTo = automation.gain(at: t + Double(count) * step)
                 updateFilters(highPass: automation.highPass(at: t), lowPass: automation.lowPass(at: t))
-                for (c, buffer) in buffers.enumerated() {
-                    guard let data = buffer.mData?.assumingMemoryBound(to: Float.self) else { continue }
+                for (c, buffer) in workBuffers.enumerated() {
+                    guard let data = buffer.baseAddress else { continue }
                     // Interleaved buffers hold every channel; non-interleaved, one each.
-                    let stride = Int(buffer.mNumberChannels)
+                    let stride = Int(buffers[c].mNumberChannels)
                     for ch in 0..<stride {
-                        let channel = buffers.count > 1 ? c : ch
+                        let channel = workBuffers.count > 1 ? c : ch
                         guard channel < lowPassStage.count else { continue }
                         for i in 0..<count {
                             let index = (frame + i) * stride + ch
@@ -239,10 +280,9 @@ final class TransitionDSP: @unchecked Sendable {
                 frame += count
             }
         } else {
-            for buffer in buffers {
-                guard let data = buffer.mData?.assumingMemoryBound(to: Float.self) else { continue }
-                let n = Int(buffer.mDataByteSize) / MemoryLayout<Float>.size
-                for i in 0..<n {
+            for buffer in workBuffers {
+                guard let data = buffer.baseAddress else { continue }
+                for i in 0..<buffer.count {
                     let sample: Float = data[i]
                     let m: Float = Swift.abs(sample)
                     if m > peak { peak = m }
@@ -250,8 +290,21 @@ final class TransitionDSP: @unchecked Sendable {
                 }
             }
         }
+        if isInt16 {
+            // Float (EQ+automatizacion ya aplicados) -> SInt16 con clamp.
+            var cursor = 0
+            for buffer in buffers {
+                guard let data = buffer.mData?.assumingMemoryBound(to: Int16.self) else { continue }
+                let n = Int(buffer.mDataByteSize) / MemoryLayout<Int16>.size
+                for i in 0..<n {
+                    let v = int16Scratch[cursor + i]
+                    data[i] = Int16(max(-32767, min(32767, v * 32767)))
+                }
+                cursor += n
+            }
+        }
         var samples = 0
-        for buffer in buffers { samples += Int(buffer.mDataByteSize) / MemoryLayout<Float>.size }
+        for buffer in workBuffers { samples += buffer.count }
         samples = max(1, samples)
         let meter = Meter(peak: peak, rms: (sumSquares / Float(samples)).squareRoot(), time: start,
                           gain: automation.gain(at: start), highPass: highPassOn ? lastHighPass : Automation.highPassOff,
@@ -262,7 +315,7 @@ final class TransitionDSP: @unchecked Sendable {
     /// Runs the equalizer's sections over the block in place. The curve is redesigned only when
     /// it or the sample rate changed; the filters keep their state across a change, so moving
     /// between presets mid-song doesn't click.
-    private func applyEqualizer(_ buffers: UnsafeMutableBufferPointer<AudioBuffer>, frames: Int) {
+    private func applyEqualizer(_ buffers: [UnsafeMutableBufferPointer<Float>], frames: Int) {
         if let fresh = Self.equalizerGains.withLockIfAvailable({ $0.version == equalizerVersion ? nil : $0 }), let fresh {
             equalizerVersion = fresh.version
             equalizer = Equalizer.design(fresh.gains, sampleRate: sampleRate)
@@ -281,8 +334,8 @@ final class TransitionDSP: @unchecked Sendable {
         let preamp = equalizer.preamp
         let sections = equalizer.sections.count
         for (c, buffer) in buffers.enumerated() {
-            guard let data = buffer.mData?.assumingMemoryBound(to: Float.self) else { continue }
-            let stride = Int(buffer.mNumberChannels)
+            guard let data = buffer.baseAddress else { continue }
+            let stride = strides[c]
             for ch in 0..<stride {
                 let channel = buffers.count > 1 ? c : ch
                 guard channel < equalizerStages.count else { continue }
