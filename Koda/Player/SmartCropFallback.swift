@@ -11,7 +11,7 @@ import UIKit
 /// recortan nunca (su portada es un fotograma 16:9, no una caratula).
 enum SmartCropFallback {
     /// Streaming-only clips (§82.34): purgeable cache, trimmed by the loader.
-    private static var directory: URL {
+    nonisolated private static var directory: URL {
         URL.cachesDirectory.appending(path: "SmartCrop")
     }
 
@@ -22,16 +22,17 @@ enum SmartCropFallback {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
-        try? dir.setResourceValues(values)
+        var dirCopy = dir
+        try? dirCopy.setResourceValues(values)
         return dir
     }()
 
-    private static func storageDirectory(persist: Bool) -> URL {
+    nonisolated private static func storageDirectory(persist: Bool) -> URL {
         persist ? persistentDirectory : directory
     }
 
     /// Both homes, persistent first: serving checks everywhere, writing picks one.
-    private static var allDirectories: [URL] { [persistentDirectory, directory] }
+    nonisolated private static var allDirectories: [URL] { [persistentDirectory, directory] }
 
     private struct Made {
         var square: URL?
