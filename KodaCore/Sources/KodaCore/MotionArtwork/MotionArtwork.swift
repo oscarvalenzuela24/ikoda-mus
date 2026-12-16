@@ -74,7 +74,8 @@ public actor MotionArtwork {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var excluded = URLResourceValues()
         excluded.isExcludedFromBackup = true
-        try? directory.setResourceValues(excluded)
+        var directoryCopy = directory
+        try? directoryCopy.setResourceValues(excluded)
         func session(allowsCellular: Bool) -> URLSession {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.allowsConstrainedNetworkAccess = false
