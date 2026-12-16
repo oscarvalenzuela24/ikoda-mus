@@ -163,7 +163,10 @@ import Testing
             "nothing": SeededLookup(covers: nil, until: .now + 3600),
         ]
         try JSONEncoder().encode(seeded).write(to: directory.appending(path: "lookups.json"))
-        try Data([0xFF, 0xD8]).write(to: directory.appending(path: "\(covers.albumID)-tall-preview.jpg"))
+        // Un JPEG real 3:4 minimo: previewImage valida decodificacion+aspecto (§82.32),
+        // unos bytes falsos ya no valen como poster guardado.
+        let stillJPEG = Data(base64Encoded: "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAAEAAMDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDiKKKK8A9o/9k=")!
+        try stillJPEG.write(to: directory.appending(path: "\(covers.albumID)-tall-preview.jpg"))
 
         let motion = MotionArtwork(directory: directory)
         // Another song from the album: no search, the album's cover.
@@ -179,7 +182,7 @@ import Testing
         none.id = "nothing"
         #expect(await motion.covers(for: none, allowsCellular: false) == covers)
         // The Lock Screen's still frame comes from disk.
-        #expect(await motion.previewImage(covers, shape: .tall, pixels: 600, allowsCellular: false) == Data([0xFF, 0xD8]))
+        #expect(await motion.previewImage(covers, shape: .tall, pixels: 600, allowsCellular: false) == stillJPEG)
     }
 
     @Test func aSongWithoutItsAlbumIsAskedAgainWhenTheFinderHasNoAlbumAndAFailureIsntRemembered() async throws {
