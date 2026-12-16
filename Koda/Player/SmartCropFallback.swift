@@ -101,7 +101,11 @@ enum SmartCropFallback {
             let hasProvisional = fm.fileExists(atPath: dir.appendingPathComponent("art-\(hash)_3x4v16a.nv").path)
                 && (fm.fileExists(atPath: dir.appendingPathComponent("art-\(hash)_3x4v16a.mp4").path)
                     || fm.fileExists(atPath: dir.appendingPathComponent("art-\(hash)_3x4v16b.mp4").path))
-            if hasProvisional, ImagePipeline.hasPersisted(artwork: artwork) {
+            if hasProvisional {
+                // Sin exigir fuente persistida: clips() obtiene la imagen igual
+                // (local primero, red despues) — la red esta disponible en
+                // primer plano, y exigir persistida dejaba canciones solo en
+                // streaming atrapadas en el ambiental para siempre.
                 Task.detached(priority: .utility) {
                     _ = await clips(for: song, allowBackground: false, shape: .tall)
                 }
@@ -134,6 +138,10 @@ enum SmartCropFallback {
             // con la decision de ahora (provisional en bg, final en fg). Asi la
             // preview ya es el extendido que servira el video: nada de enseñar
             // un recorte central y cambiar a uno mas corto al llegar el clip.
+            // OJO: en SEGUNDO plano ese JPEG ambient es solo el primer fotograma
+            // de un clip que en primer plano se finalizara recortado — la preview
+            // puede cambiar de geometria al finalizar (inherente: sin Vision en
+            // background no se puede saber el recorte final).
             let source = await ImagePipeline.shared.image(url, pixels: 720)
             if let source,
                let jpegURL = await SmartCropLoader.tallJPEG(image: source, hash: hash, directory: dir, allowBackground: true),
@@ -163,7 +171,19 @@ enum SmartCropFallback {
         } videoAssetFileURLRequestHandler: { _, completion in
             let reply = Reply(send: completion)
             Task {
-                reply.send(await clipFile(for: song, shape: shape, allowBackground: true))
+                let allowBG = SmartCropLoader.isBackgrounded
+                let file = await clipFile(for: song, shape: shape, allowBackground: allowBG)
+                // Si lo servido era provisional ambiental y ahora estamos en
+                // primer plano, finalizar el recorte real en segundo hilo para
+                // que la proxima vez la Lock ya salga recortada (sin bloquear
+                // esta respuesta, que el sistema ya tiene en pantalla).
+                if !allowBG, shape == .tall, let file,
+                   file.lastPathComponent.contains("_3x4v16a") {
+                    Task.detached(priority: .utility) {
+                        _ = await clipFile(for: song, shape: .tall, allowBackground: false)
+                    }
+                }
+                reply.send(file)
             }
         }
     }
