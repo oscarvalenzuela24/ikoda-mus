@@ -77,14 +77,13 @@ public enum EqualizerPreset: String, CaseIterable, Identifiable, Sendable {
         // graves 32-125 para compensar puerta sin sub, medios limpios y agudos
         // arriba para pelear contra ruido de ruta. Moderado para no distorsionar
         // a volumen alto de fabrica.
-        // NOTA v3: el shelf de 32 Hz NUNCA va positivo fuerte en estos tres: el
-        // barrido de peakResponse lo castiga con un pico falso hacia 20 kHz y el
-        // preamp hunde todo -24 dB (asi sonaban bajisimos el V20i y el Jetta de
-        // la tanda anterior). Los graves viven en 64/125, que es donde el oido
-        // y las puertas si responden.
-        case .qcyH3s: [0, 3, 1, -2, 0, 2, 0, 1, 2, 2]
-        case .soundcoreV20i: [-2, -1, 1, 0, 1, 2, 3, 2, 2, 1]
-        case .jetta2016: [0, 1, 3, 0, -1, -1, 1, 2, 3, 2]
+        // Nota (§82.24, tres auditorias con la formula exacta del repo): el
+        // supuesto pico fantasma del shelf de 32 Hz NO reproduce en este codigo
+        // (verificado aislado y en conjunto a 44.1k/48k). Los graves viven en
+        // 64/125 por acustica de cada aparato, no por ningun artefacto.
+        case .qcyH3s: [1, 3, 1, -3, 1, 2.5, -1, 2, 1.5, 2]
+        case .soundcoreV20i: [-2, 2, 3, -1, 0, 3, 2, 2, 3, 3]
+        case .jetta2016: [-2, 3, 3, 0, -1, 1.5, 2, 2.5, 3, 2]
         }
     }
 }
