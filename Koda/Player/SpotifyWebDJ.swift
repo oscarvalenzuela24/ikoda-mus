@@ -610,10 +610,11 @@ final class SpotifyWebDJController {
         if let lastArtworkImage {
             info[MPMediaItemPropertyArtwork] = ImagePipeline.nowPlayingArtwork(lastArtworkImage)
         }
-        // §82.60: el centro de la sesión clásica que posee el Lock (no el global).
-        let center = player.externalNowPlayingCenter
-        center.nowPlayingInfo = info
-        center.playbackState = isPaused ? .paused : .playing
+        // §82.60/§83: el global y el de la sesión clásica (el sistema pinta uno u otro).
+        for center in player.externalNowPlayingCenters {
+            center.nowPlayingInfo = info
+            center.playbackState = isPaused ? .paused : .playing
+        }
     }
 
     // MARK: Pagina (SDK + puente, acotada al DJ)

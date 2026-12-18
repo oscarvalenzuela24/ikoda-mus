@@ -264,14 +264,17 @@ public final class Player {
         }
     }
 
-    /// El centro de Now Playing donde publican el DJ y la sesión externa: el de nuestra
-    /// sesión clásica mientras existe (es la que el sistema pinta), si no el global.
-    public var externalNowPlayingCenter: MPNowPlayingInfoCenter {
+    /// Los centros donde publican el DJ y la sesión externa: el global y, mientras existe,
+    /// el de nuestra sesión clásica. Se escribe en AMBOS: según quién sea el primario en cada
+    /// instante, el sistema pinta uno u otro, y elegir uno solo dejaba el Lock a medias.
+    public var externalNowPlayingCenters: [MPNowPlayingInfoCenter] {
         #if os(iOS)
-        externalNowPlayingSession?.nowPlayingInfoCenter ?? MPNowPlayingInfoCenter.default()
-        #else
-        MPNowPlayingInfoCenter.default()
+        if let session = externalNowPlayingSession,
+           session.nowPlayingInfoCenter !== MPNowPlayingInfoCenter.default() {
+            return [session.nowPlayingInfoCenter, MPNowPlayingInfoCenter.default()]
+        }
         #endif
+        return [MPNowPlayingInfoCenter.default()]
     }
 
     /// El centro de comandos que corresponde a esa misma sesión (shuffle/repeat actuales).
@@ -327,7 +330,11 @@ public final class Player {
         externalKeepAlive = keepAlive
         let npSession = MPNowPlayingSession(players: [keepAlive])
         npSession.automaticallyPublishesNowPlayingInfo = false
-        registerRemoteCommands(on: npSession.remoteCommandCenter)
+        // Si el centro de la sesión ES el compartido, ya tienen handlers (del init): registrar
+        // otra vez duplicaría cada comando (pausa haría pausa+play y next saltaría dos).
+        if npSession.remoteCommandCenter !== MPRemoteCommandCenter.shared() {
+            registerRemoteCommands(on: npSession.remoteCommandCenter)
+        }
         externalNowPlayingSession = npSession
         keepAlive.play()
         npSession.becomeActiveIfPossible(completion: nil)
@@ -779,7 +786,9 @@ public final class Player {
                 let gen = token
                 let songId = item.song.id
                 Task {
-                    try? await Task.sleep(for: .seconds(3))
+                    // §83: 5 s (antes 3): el muro del bot check dura unos segundos; reintentar antes
+                    // solo gasta el token rotado y vuelve a fallar.
+                    try? await Task.sleep(for: .seconds(5))
                     // Guardas ANTES de rotar: si el usuario ya salto a otra, no se
                     // gasta un mint ni se invalida la cache de la cancion nueva.
                     guard gen == generation, queue.current?.id == item.id else { return }

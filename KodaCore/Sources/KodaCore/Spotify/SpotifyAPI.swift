@@ -49,7 +49,9 @@ public final class SpotifyAPIClient {
                 forceNext = true
                 continue
             }
-            if (code == 429 || code >= 500), method == "GET", !retriedTransient {
+            // §83: un 429 no aplicó la orden, así que también se reintenta en POST/PUT
+            // (antes solo GET: next/pause del DJ se perdían en silencio al agotarse el cupo).
+            if (code == 429 || (code >= 500 && method == "GET")), !retriedTransient {
                 retriedTransient = true
                 var delay: TimeInterval = 1
                 if let header = (resp as? HTTPURLResponse)?.value(forHTTPHeaderField: "Retry-After"),

@@ -119,7 +119,16 @@ actor StreamResolver {
             guard let fresh = await identity.replace(token), fresh != token else { throw MusicError.botCheck }
             switch try await attempt(videoId, token: fresh) {
             case .stream(let stream): return stream
-            case .refused: throw MusicError.botCheck
+            case .refused:
+                // §83: dos rechazos seguidos suelen ser el muro TEMPORAL del bot check (p. ej.
+                // justo tras una ráfaga de peticiones firmadas al iniciar sesión), no una
+                // condena: una pausa corta y un último token antes de rendirse.
+                try await Task.sleep(for: .seconds(2))
+                guard let last = await identity.replace(fresh), last != fresh else { throw MusicError.botCheck }
+                switch try await attempt(videoId, token: last) {
+                case .stream(let stream): return stream
+                case .refused: throw MusicError.botCheck
+                }
             }
         }
     }
