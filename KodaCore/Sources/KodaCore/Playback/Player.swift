@@ -250,11 +250,103 @@ public final class Player {
     /// (releasing it republishes from the queue at once).
     @ObservationIgnored public var externalSessionOwnsNowPlaying = false {
         didSet {
-            guard !externalSessionOwnsNowPlaying else { return }
+            if externalSessionOwnsNowPlaying {
+                // §82.60: el DJ web / Connect no usan AVPlayer, así que sin una sesión de
+                // audio y de Now Playing VIVA de la app, iOS no pinta sus metadatos en el
+                // Lock ni entrega los comandos. Se enciende aquí (el DJ pone el flag ANTES
+                // de su PUT) para no interrumpir al SDK cuando ya esté sonando.
+                startExternalKeepAlive()
+                return
+            }
+            stopExternalKeepAlive()
             // Arte pendiente de Apple (§82.31): republicar con loader; si no, lo normal.
             if nowPlayingAnimatedPending { refreshAnimatedArtwork(resetAttempts: false) } else { updateNowPlaying() }
         }
     }
+
+    /// El centro de Now Playing donde publican el DJ y la sesión externa: el de nuestra
+    /// sesión clásica mientras existe (es la que el sistema pinta), si no el global.
+    public var externalNowPlayingCenter: MPNowPlayingInfoCenter {
+        #if os(iOS)
+        externalNowPlayingSession?.nowPlayingInfoCenter ?? MPNowPlayingInfoCenter.default()
+        #else
+        MPNowPlayingInfoCenter.default()
+        #endif
+    }
+
+    /// El centro de comandos que corresponde a esa misma sesión (shuffle/repeat actuales).
+    public var externalRemoteCommandCenter: MPRemoteCommandCenter {
+        #if os(iOS)
+        externalNowPlayingSession?.remoteCommandCenter ?? MPRemoteCommandCenter.shared()
+        #else
+        MPRemoteCommandCenter.shared()
+        #endif
+    }
+
+    #if os(iOS)
+    /// Player mudo en bucle + sesión clásica: mantienen la sesión de audio y el Lock
+    /// Screen de la app mientras suena una sesión externa que no usa AVPlayer.
+    @ObservationIgnored private var externalKeepAlive: AVQueuePlayer?
+    @ObservationIgnored private var externalKeepAliveLooper: AVPlayerLooper?
+    @ObservationIgnored private var externalNowPlayingSession: MPNowPlayingSession?
+
+    /// WAV de silencio (1 s, mono 44.1 kHz), reutilizado entre arranques.
+    private func silentWavURL() -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("keepalive.wav")
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+           (attrs[.size] as? NSNumber)?.int64Value == 88_244 {
+            return url
+        }
+        let rate = 44_100, frames = rate
+        var d = Data()
+        func u32(_ v: UInt32) { var x = v.littleEndian; d.append(Data(bytes: &x, count: 4)) }
+        func u16(_ v: UInt16) { var x = v.littleEndian; d.append(Data(bytes: &x, count: 2)) }
+        d.append("RIFF".data(using: .utf8)!); u32(UInt32(36 + frames * 2))
+        d.append("WAVEfmt ".data(using: .utf8)!); u32(16); u16(1); u16(1)
+        u32(UInt32(rate)); u32(UInt32(rate * 2)); u16(2); u16(16)
+        d.append("data".data(using: .utf8)!); u32(UInt32(frames * 2))
+        d.append(Data(count: frames * 2))
+        try? d.write(to: url, options: .atomic)
+        return url
+    }
+
+    /// Enciende el player mudo y la sesión clásica. Idempotente: si ya suena, solo
+    /// reafirma la sesión de audio.
+    private func startExternalKeepAlive() {
+        // La categoría se fija aquí: un video pudo dejarla en .moviePlayback y nunca la restaura.
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .default, policy: .longFormAudio)
+        try? session.setActive(true)
+        if let keepAlive = externalKeepAlive {
+            if keepAlive.timeControlStatus != .playing { keepAlive.play() }
+            return
+        }
+        let keepAlive = AVQueuePlayer()
+        keepAlive.volume = 0.01   // las muestras ya son cero: inaudible, pero el player "reproduce"
+        externalKeepAliveLooper = AVPlayerLooper(player: keepAlive, templateItem: AVPlayerItem(url: silentWavURL()))
+        externalKeepAlive = keepAlive
+        let npSession = MPNowPlayingSession(players: [keepAlive])
+        npSession.automaticallyPublishesNowPlayingInfo = false
+        registerRemoteCommands(on: npSession.remoteCommandCenter)
+        externalNowPlayingSession = npSession
+        keepAlive.play()
+        npSession.becomeActiveIfPossible(completion: nil)
+    }
+
+    /// Apaga el player mudo y suelta la sesión: el Lock vuelve a la cola local.
+    private func stopExternalKeepAlive() {
+        externalKeepAlive?.pause()
+        // Limpia lo publicado ANTES de soltar la sesión: si no, el Lock puede
+        // quedarse con la última carátula del DJ tras pararlo.
+        externalNowPlayingSession?.nowPlayingInfoCenter.nowPlayingInfo = nil
+        externalKeepAliveLooper = nil
+        externalKeepAlive = nil
+        externalNowPlayingSession = nil
+    }
+    #else
+    private func startExternalKeepAlive() {}
+    private func stopExternalKeepAlive() {}
+    #endif
 
     private func offerExternal(_ command: ExternalPlaybackCommand) -> Bool {
         externalCommandHandler?(command) ?? false
@@ -1640,7 +1732,13 @@ public final class Player {
     // MARK: - Now Playing and remote commands
 
     private func configureRemoteCommands() {
-        let center = MPRemoteCommandCenter.shared()
+        registerRemoteCommands(on: MPRemoteCommandCenter.shared())
+    }
+
+    /// Registra los comandos del sistema en `center`: el compartido en la ruta normal y,
+    /// con una sesión externa activa, también el de SU sesión de Now Playing (con la
+    /// sesión activa iOS entrega ahí, no a shared()). Mismos handlers en ambos.
+    private func registerRemoteCommands(on center: MPRemoteCommandCenter) {
         center.playCommand.addTarget { @Sendable [weak self] _ in
             AutoMixLog.note("play asked by the system (Lock Screen, Control Center, headphones)")
             Task { @MainActor in

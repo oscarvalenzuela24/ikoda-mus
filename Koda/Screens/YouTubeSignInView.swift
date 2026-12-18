@@ -95,21 +95,20 @@ struct YouTubeSignInView: View {
     }
 }
 
-/// The youtube.com session in a cookie jar, by the exact cookie names Google sets on sign-in.
+/// The youtube.com session in a cookie jar, checked the way the core does.
 enum AccountCookies {
-    /// Exact names, not substrings: "SID" would also match SAPISID and __Secure-3PSID, which a
-    /// jar with no real session can still carry.
-    static let required = ["SID", "HSID", "SSID", "APISID", "SAPISID"]
-
     /// Only youtube.com's: mid-sign-in, google.com's jar also holds a SAPISID, and that one signs
     /// in as "logged in but anonymous", which every YouTube endpoint then refuses.
     static func youtube(_ cookies: [HTTPCookie]) -> [HTTPCookie] {
         cookies.filter { $0.domain.hasSuffix("youtube.com") }
     }
 
+    /// The same bar the core applies when it takes a session (`YouTubeCookies.looksSignedIn`:
+    /// a SAPISID to sign with and the SID session), not five exact cookie names: Google can
+    /// leave one of the legacy names out while migrating to __Secure-*PSID cookies, and a
+    /// session that works would be refused here, never reaching the app.
     static func isSignedIn(_ cookies: [HTTPCookie]) -> Bool {
-        let names = Set(youtube(cookies).map(\.name))
-        return required.allSatisfy(names.contains)
+        YouTubeCookies(youtube(cookies)).looksSignedIn
     }
 }
 

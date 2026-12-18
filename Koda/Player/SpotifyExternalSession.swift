@@ -2,6 +2,9 @@ import Foundation
 import KodaCore
 import MediaPlayer
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 /// La sesión de Spotify cuando suena FUERA (Alexa/Echo por Connect, o la app
 /// de Spotify), reflejada en el reproductor de Koda como en mus: misma puerta
@@ -189,7 +192,13 @@ final class SpotifyExternalSessionController {
             while !Task.isCancelled {
                 guard let self, self.isActive else { break }
                 await self.refreshNow()
-                try? await Task.sleep(for: .seconds(self.isPaused ? 10 : 5))
+                // §82.60: con el keep-alive la app ya no se duerme en segundo plano; ahí se
+                // espacia el sondeo para no multiplicar peticiones a Spotify (429 compartido).
+                var seconds: Double = self.isPaused ? 10 : 5
+                #if os(iOS)
+                if UIApplication.shared.applicationState != .active { seconds = self.isPaused ? 20 : 12 }
+                #endif
+                try? await Task.sleep(for: .seconds(seconds))
             }
         }
     }
@@ -308,10 +317,11 @@ final class SpotifyExternalSessionController {
         if let lastArtworkImage {
             info[MPMediaItemPropertyArtwork] = ImagePipeline.nowPlayingArtwork(lastArtworkImage)
         }
-        let commands = MPRemoteCommandCenter.shared()
+        let commands = player.externalRemoteCommandCenter
         commands.changeShuffleModeCommand.currentShuffleType = shuffleOn ? .items : .off
         commands.changeRepeatModeCommand.currentRepeatType = repeatState == "track" ? .one : repeatState == "context" ? .all : .off
-        let center = MPNowPlayingInfoCenter.default()
+        // §82.60: el centro de la sesión clásica que posee el Lock (no el global).
+        let center = player.externalNowPlayingCenter
         center.nowPlayingInfo = info
         center.playbackState = isPaused ? .paused : .playing
     }
