@@ -229,8 +229,8 @@ final class AppModel {
         }
         player.onResume = { [weak videos] in videos?.pause() }
         offlineDJ.restoreTransitions(player)
-        player.onSongStarted = { [library, videos, offlineDJ, weak player, weak spotifyDJController, weak externalController] song in
-            if let player { offlineDJ.songStarted(song, player: player) }
+        player.onSongStarted = { [library, videos, offlineDJ, weak spotifyDJController, weak externalController] song in
+            offlineDJ.songStarted(song)
             // Koda suena: fuera cede la escena al momento (el DJ web para, y
             // la sesion externa se pausa en su dispositivo para no duplicar).
             spotifyDJController?.stop()
@@ -338,6 +338,7 @@ final class AppModel {
         }
         widgetBridge = WidgetBridge(player: player, library: library)
         updates.beforeRelaunch = { [weak self] in self?.saveState() }
+        offlineDJ.app = self
         updates.start()
         #if os(iOS)
         downloadActivity = DownloadActivityController(downloads: downloads)

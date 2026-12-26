@@ -43,6 +43,17 @@ struct OfflineDJCard: View {
                 .disabled(dj.state == .idle && heldCount < 2)
                 .accessibilityLabel(dj.state == .idle ? "Start DJ Offline" : "Stop DJ Offline")
             }
+            if dj.state == .idle, heldCount > 1 {
+                @Bindable var dj = dj
+                Picker("Ambiente", selection: $dj.mood) {
+                    Text("Mezcla").tag(OfflineDJ.Mood.mix)
+                    Text("Tranquila").tag(OfflineDJ.Mood.calm)
+                    Text("Con energía").tag(OfflineDJ.Mood.energetic)
+                }
+                .pickerStyle(.segmented)
+                // The card is always dark, whatever the app's appearance.
+                .environment(\.colorScheme, .dark)
+            }
             if case .preparing(let done, let total) = dj.state {
                 ProgressView(value: Double(done), total: Double(max(1, total))).tint(.white)
             }
@@ -70,7 +81,7 @@ struct OfflineDJCard: View {
         }
         .clipShape(.rect(cornerRadius: 18, style: .continuous))
         .animation(.smooth, value: dj.state)
-        .task { heldCount = player.audioStore?.completeSongs.count ?? 0 }
+        .task(id: app.downloads.songs.count) { heldCount = dj.playable(app: app).count }
         .task(id: playing?.id) { await palette.load(playing?.artwork) }
     }
 

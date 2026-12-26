@@ -1,4 +1,5 @@
 import AVFoundation
+import Accelerate
 import Foundation
 
 /// Measures songs for AutoMix, once each: results are kept in memory and on disk by video id.
@@ -161,6 +162,15 @@ actor AutoMixAnalyzer {
             }
             if channels == 1 {
                 mono.append(contentsOf: interleaved)
+            } else if channels == 2 {
+                // Stereo, nearly every song: averaged by Accelerate, not sample by sample.
+                let frames = interleaved.count / 2
+                var both = [Float](repeating: 0, count: frames)
+                interleaved.withUnsafeBufferPointer { pairs in
+                    var half: Float = 0.5
+                    vDSP_vasm(pairs.baseAddress!, 2, pairs.baseAddress! + 1, 2, &half, &both, 1, vDSP_Length(frames))
+                }
+                mono.append(contentsOf: both)
             } else {
                 let frames = interleaved.count / channels
                 for f in 0..<frames {

@@ -245,6 +245,10 @@ final class SpotifyWebDJController {
         }
         player.externalCommandHandler = nil
         player.externalSessionOwnsNowPlaying = false
+        clearWebNowPlaying()
+        lastAlbumName = nil
+        lastDurationMs = 0
+        lastPositionMs = 0
         stateTitle = ""
         stateArtist = ""
         isPaused = true
@@ -580,6 +584,10 @@ final class SpotifyWebDJController {
             if let id = track["id"] as? String, !id.isEmpty, id != trackId {
                 trackId = id
                 currentTrackLiked = nil
+                lastAlbumName = nil
+                lastArtworkURL = nil
+                lastArtworkImage = nil
+                lastDurationMs = 0
                 fetchLikedIfNeeded()
             }
             if let name = track["name"] as? String, !name.isEmpty, name != stateTitle { stateTitle = name }
@@ -654,6 +662,14 @@ final class SpotifyWebDJController {
         }
     }
 
+    private func clearWebNowPlaying() {
+        let script = "window.__musNowPlaying && window.__musNowPlaying(null)"
+        Task { _ = await evaluate(script) }
+        for frame in spotifyFrames {
+            webView?.evaluateJavaScript(script, in: frame, in: .page, completionHandler: nil)
+        }
+    }
+
     /// The frames inside our page, as they announce themselves. Old ones (a reloaded page)
     /// fail quietly, so only the latest few are kept.
     fileprivate func remember(frame: WKFrameInfo) {
@@ -665,6 +681,8 @@ final class SpotifyWebDJController {
     window.__musNowPlaying = function(c){
       var ms = navigator.mediaSession;
       if (!ms) return;
+      window.__musCard = c;
+      if (!c) { try { ms.metadata = null; ms.playbackState = 'none'; } catch(e){} return; }
       try {
         ms.metadata = new MediaMetadata({ title: c.title, artist: c.artist, album: c.album,
           artwork: c.artwork ? [{ src: c.artwork, sizes: '640x640' }] : [] });
@@ -681,6 +699,15 @@ final class SpotifyWebDJController {
       };
       on('play','play'); on('pause','pause'); on('nexttrack','next'); on('previoustrack','previous'); on('seekto','seek');
     };
+    setInterval(function(){
+      var c = window.__musCard, ms = navigator.mediaSession;
+      if (c && ms && (!ms.metadata || ms.metadata.title !== c.title)) {
+        try {
+          ms.metadata = new MediaMetadata({ title: c.title, artist: c.artist, album: c.album,
+            artwork: c.artwork ? [{ src: c.artwork, sizes: '640x640' }] : [] });
+        } catch(e){}
+      }
+    }, 2000);
     if (window.top !== window) {
       try { window.webkit.messageHandlers.musDJ.postMessage({type:'frame', data:{}}); } catch(e){}
     }
@@ -712,7 +739,7 @@ final class SpotifyWebDJController {
         paused: !!s.paused, position: s.position||0, duration: s.duration||(t?t.duration_ms:0),
         track: t ? { id:t.id, name:t.name, uri:t.uri, duration_ms:t.duration_ms||0,
           artists:(t.artists||[]).map(function(a){return a.name;}),
-          album: t.album ? { name:t.album.name, image:(t.album.images && t.album.images[0] && t.album.images[0].url) || null } : null } : null
+          album: t.album ? { name:t.album.name, image:((t.album.images || []).slice().sort(function(a,b){ return (b.width||0)-(a.width||0); })[0] || {}).url || null } : null } : null
       };
     }
     var musPlayer = null, musSilentEl = null;

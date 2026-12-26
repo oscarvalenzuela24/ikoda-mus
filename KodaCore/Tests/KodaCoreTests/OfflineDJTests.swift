@@ -28,6 +28,12 @@ struct OfflineDJTests {
         #expect(set.map(\.song.id) == ["start", "near", "far"])
     }
 
+    @Test func moodKeepsOneEndOfTheEnergy() {
+        let held = [track("fast", bpm: 170, key: 0), track("slow", bpm: 70, key: 0), track("mid", bpm: 110, key: 0)]
+        #expect(OfflineDJ.pick(held, mood: .calm, count: 2).map(\.song.id) == ["slow", "mid"])
+        #expect(OfflineDJ.pick(held, mood: .energetic, count: 1).map(\.song.id) == ["fast"])
+    }
+
     @Test func findsTheKeyOfAChordProgression() {
         let rate = TrackAnalyzer.sampleRate
         // C, F, G, C: two seconds each.

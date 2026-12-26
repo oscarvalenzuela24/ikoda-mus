@@ -17,11 +17,29 @@ public nonisolated enum OfflineDJ {
         }
     }
 
-    /// The set, best follower first. `jitter` (0 to 1 for each call) makes two sets differ.
-    public static func sequence(_ tracks: [Track], jitter: () -> Double = { .random(in: 0..<1) }) -> [Track] {
+    /// The kind of set the listener asked for.
+    public enum Mood: String, CaseIterable, Sendable {
+        case mix, calm, energetic
+    }
+
+    /// The `count` tracks that suit the mood: the quietest and slowest, or the other end.
+    public static func pick(_ tracks: [Track], mood: Mood, count: Int) -> [Track] {
+        guard mood != .mix, tracks.count > count else { return Array(tracks.prefix(count)) }
+        let ordered = tracks.sorted { drive($0) < drive($1) }
+        return Array(mood == .calm ? ordered.prefix(count) : ordered.suffix(count))
+    }
+
+    private static func drive(_ track: Track) -> Double {
+        (track.analysis?.bodyDb ?? -18) + (track.analysis?.bpm ?? 110) / 12
+    }
+
+    /// The set, best follower first. `jitter` (0 to 1 for each call) makes two sets differ;
+    /// `previous` is the song the set carries on from.
+    public static func sequence(_ tracks: [Track], after previous: Track? = nil,
+                                jitter: () -> Double = { .random(in: 0..<1) }) -> [Track] {
         guard tracks.count > 1 else { return tracks }
         // Energy as a rank within what is held: loudness and pace, not absolute numbers.
-        let drive = tracks.map { ($0.analysis?.bodyDb ?? -18) + ($0.analysis?.bpm ?? 110) / 12 }
+        let drive = tracks.map(Self.drive)
         let sorted = drive.sorted()
         func energy(_ i: Int) -> Double {
             Double(sorted.firstIndex(of: drive[i]) ?? 0) / Double(sorted.count - 1)
@@ -32,12 +50,14 @@ public nonisolated enum OfflineDJ {
             let position = Double(set.count) / Double(tracks.count - 1)
             // Starts easy, peaks two thirds in, comes down a little.
             let target = position < 0.66 ? 0.25 + position : 0.91 - (position - 0.66) * 1.2
-            let recent = set.suffix(2).map { tracks[$0].song.artists.first?.name ?? tracks[$0].song.artistLine }
+            var before = set.suffix(2).map { tracks[$0] }
+            if set.isEmpty, let previous { before = [previous] }
+            let recent = before.map { $0.song.artists.first?.name ?? $0.song.artistLine }
             func score(_ i: Int) -> Double {
                 let track = tracks[i]
                 var total = track.affinity + jitter() * 0.5 - abs(energy(i) - target)
                 if recent.contains(track.song.artists.first?.name ?? track.song.artistLine) { total -= 1 }
-                if let last = set.last.map({ tracks[$0].analysis }) {
+                if let last = before.last.map(\.analysis) {
                     if let gap = tempoGap(last?.bpm, track.analysis?.bpm) { total += 0.8 - min(0.8, gap * 8) }
                     if TrackAnalysis.keysClash(last?.key, track.analysis?.key) { total -= 0.6 }
                 }
