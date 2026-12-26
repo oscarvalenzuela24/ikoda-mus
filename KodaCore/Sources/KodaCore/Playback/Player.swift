@@ -533,6 +533,17 @@ public final class Player {
         loadCurrent(at: 0, fadeIn: fadeOutForSkip())
     }
 
+    /// Play `songs` with the first one from `seconds` in: carrying on from another device.
+    public func play(_ songs: [Song], from seconds: TimeInterval) {
+        guard !songs.isEmpty else { return }
+        queue.replace(with: songs, startAt: 0, shuffled: false)
+        queueReserved = false
+        retried = []
+        botCheckRetried = []
+        wantsToPlay = true
+        loadCurrent(at: max(0, seconds), fadeIn: fadeOutForSkip())
+    }
+
     /// Play `song` and follow it with its radio.
     public func startRadio(from song: Song) {
         play([song])

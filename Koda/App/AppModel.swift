@@ -1,4 +1,7 @@
 import KodaCore
+#if os(iOS)
+import UIKit
+#endif
 import MediaPlayer
 import SwiftUI
 
@@ -40,6 +43,8 @@ final class AppModel {
     let offlinePages: OfflinePages
     /// The mix made from downloads (OfflineDJSession.swift), shown at the top of Radio.
     let offlineDJ = OfflineDJSession()
+    /// Limusic on the computer as a remote and a place to carry on (Settings → Ordenador).
+    let deviceLink: DeviceLink
     /// The video player, beside the songs' (Koda/Video).
     let videos: VideoPlayback
     /// The playing song on Discord; the Mac only, where the Discord app takes it from Koda directly.
@@ -229,6 +234,12 @@ final class AppModel {
         }
         player.onResume = { [weak videos] in videos?.pause() }
         offlineDJ.restoreTransitions(player)
+        #if os(iOS)
+        let deviceName = UIDevice.current.name
+        #else
+        let deviceName = "mus"
+        #endif
+        deviceLink = DeviceLink(player: player, name: deviceName)
         player.onSongStarted = { [library, videos, offlineDJ, weak spotifyDJController, weak externalController] song in
             offlineDJ.songStarted(song)
             // Koda suena: fuera cede la escena al momento (el DJ web para, y

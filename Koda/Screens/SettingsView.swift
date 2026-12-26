@@ -141,6 +141,16 @@ struct SettingsView: View {
 
                 Section {
                     NavigationLink {
+                        DeviceLinkView()
+                    } label: {
+                        SettingLabel("Vincular con el ordenador", systemImage: "desktopcomputer", tint: .indigo)
+                    }
+                } footer: {
+                    Text("Controla Limusic desde aquí y pasa la música de un equipo a otro.")
+                }
+
+                Section {
+                    NavigationLink {
                         SpotifyView()
                     } label: {
                         SettingLabel("Spotify (Connect y catalogo)", systemImage: "waveform.circle", tint: .green)
