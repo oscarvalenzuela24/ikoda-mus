@@ -19,6 +19,13 @@ struct RootView: View {
     /// source view and falls back to a plain slide up (FB20772137, iOS 26.1 on). The model's
     /// `isNowPlayingPresented` mirrors it, for opening and closing from elsewhere.
     @State private var showsNowPlaying = false
+    @State private var showsDeviceLink = false
+    /// The computer has the music and this phone isn't playing: the mini player is its remote.
+    private var showsRemoteBar: Bool {
+        let link = model.deviceLink.state
+        return model.settings.mode == .music && !player.wantsToPlay && link.remotePlayer != nil
+            && link.room.track != nil && (link.room.isPlaying || player.current == nil)
+    }
 
     /// El tinte sigue al album que suena: el externo (Alexa/app) manda sobre el local.
     private var tintColor: Color {
@@ -126,7 +133,7 @@ struct RootView: View {
         // still playing in music mode, so it can always be stopped), else the songs' player,
         // which belongs to music mode.
         .modifier(MiniPlayerAccessory(isEnabled: !model.isSelectingSongs
-                                      && (showsVideoBar || (player.current != nil && model.settings.mode == .music) || model.spotifyDJ?.isActive == true || model.spotifyExternal?.isActive == true)) {
+                                      && (showsVideoBar || (player.current != nil && model.settings.mode == .music) || showsRemoteBar || model.spotifyDJ?.isActive == true || model.spotifyExternal?.isActive == true)) {
             if showsVideoBar {
                 VideoMiniPlayer(playback: model.videos) {
                     if let video = model.videos.current { model.open(.video(video)) }
@@ -143,11 +150,18 @@ struct RootView: View {
                     .onTapGesture { showsNowPlaying = true }
                     .accessibilityElement(children: .contain)
                     .accessibilityAction(named: "Open Now Playing") { showsNowPlaying = true }
+            } else if showsRemoteBar {
+                RemoteMiniBar(link: model.deviceLink) { showsDeviceLink = true }
             } else {
                 MiniPlayer { showsNowPlaying = true }
                     .matchedTransitionSource(id: "player", in: playerTransition)
             }
         })
+        .sheet(isPresented: $showsDeviceLink) {
+            NavigationStack { DeviceLinkView() }
+                .appEnvironment(model)
+                .presentationDetents([.medium, .large])
+        }
         .fullScreenCover(isPresented: $showsNowPlaying) {
             NowPlayingView()
                 .appEnvironment(model)

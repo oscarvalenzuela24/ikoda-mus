@@ -52,7 +52,7 @@ struct KodaApp: App {
                 model.player.refreshAnimatedArtworkIfPending()
                 model.accountsBecameActive()
                 // A socket left in the background is usually dead.
-                if model.deviceLink.status != .connected { model.deviceLink.connect() }
+                model.deviceLink.resume()
                 // Si Spotify ya suena fuera (Alexa/app), se refleja en el reproductor.
                 Task { await model.refreshExternalOnForeground() }
             }

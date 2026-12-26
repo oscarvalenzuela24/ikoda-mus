@@ -51,6 +51,13 @@ public nonisolated struct LinkState: Sendable {
         return others.first { $0.id == room.hostID && $0.isConnected }
     }
 
+    /// A play or pause just sent to the other device, shown before it answers.
+    public mutating func assume(playing: Bool, nowMs: Int) {
+        room.positionMs = room.position(atMs: nowMs)
+        room.lastUpdateMs = nowMs
+        room.isPlaying = playing
+    }
+
     public mutating func disconnected() {
         joined = false
     }

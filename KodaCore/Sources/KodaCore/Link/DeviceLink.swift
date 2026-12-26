@@ -107,6 +107,12 @@ public final class DeviceLink {
 
     // MARK: Connection
 
+    /// Back on screen. A socket that slept can look alive and be dead, so it is made again unless
+    /// this phone has been playing, which kept it awake.
+    public func resume() {
+        if status != .connected || !player.wantsToPlay { connect() }
+    }
+
     /// Also on coming back to the screen: a socket left in the background is usually dead.
     public func connect() {
         guard let config, let url = URL(string: config.server) else { return }
@@ -125,15 +131,15 @@ public final class DeviceLink {
             let socket = URLSession.shared.webSocketTask(with: url)
             self.socket = socket
             socket.resume()
-            // Once a second: tell the room what changed here. Every 25 s: keep the socket alive.
+            // Twice a second: tell the room what changed here. Every 25 s: keep the socket alive.
             let ticking = Task {
-                var seconds = 0
+                var ticks = 0
                 while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(1))
+                    try? await Task.sleep(for: .milliseconds(500))
                     if Task.isCancelled { return }
-                    seconds += 1
+                    ticks += 1
                     await publish(on: socket)
-                    if seconds % 25 == 0 {
+                    if ticks % 50 == 0 {
                         do {
                             try await socket.send(.string(LinkWire.Outgoing.ping.json))
                         } catch {
@@ -159,6 +165,8 @@ public final class DeviceLink {
                         attempt = 0
                     }
                     for effect in effects { apply(effect) }
+                    // What the computer just asked for goes straight back to it.
+                    if !effects.isEmpty { await publish(on: socket) }
                 }
             } catch {
                 // Dropped: try again below.
@@ -187,6 +195,10 @@ public final class DeviceLink {
 
     /// A control for the device that plays.
     public func control(_ action: LinkWire.Action) {
+        // The button answers at once; the computer's next report confirms it.
+        if action.kind == "play" || action.kind == "pause" {
+            state.assume(playing: action.kind == "play", nowMs: Self.nowMs())
+        }
         send(.remote(action, to: nil))
     }
 

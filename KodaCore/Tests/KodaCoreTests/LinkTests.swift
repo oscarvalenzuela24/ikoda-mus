@@ -38,6 +38,13 @@ struct LinkTests {
         #expect(state.room.position(atMs: 12_000) == 3000)
     }
 
+    @Test func aPauseSentShowsAtOnceAndKeepsItsPlace() throws {
+        var state = try joined()
+        state.assume(playing: false, nowMs: 12_000)
+        #expect(!state.room.isPlaying)
+        #expect(state.room.position(atMs: 60_000) == 3000)
+    }
+
     @Test func playingHereTakesTheRoomOverOnce() throws {
         var state = try joined(playing: false)
         #expect(state.changes(.init(track: track), nowMs: 10_000).isEmpty)
