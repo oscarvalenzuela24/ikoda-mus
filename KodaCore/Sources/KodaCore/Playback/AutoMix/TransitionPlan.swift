@@ -168,6 +168,11 @@ public nonisolated enum TransitionPlanner {
         guard var plan = basePlan(from: a, to: b, context: context) else { return nil }
         // Without locked beats the next song plays at its own tempo.
         if plan.firstBeat == nil { plan.rate = 1 / context.outgoingRate }
+        // Keys that clash shouldn't ring together: a ridden fade is also closed down.
+        if plan.style == .fadeRide, TrackAnalysis.keysClash(a.key, b.key) {
+            plan.outgoing.lowPass = Automation.ramp(plan.cue, plan.cue + plan.overlap, from: 18_000, to: 900, .smooth)
+            plan.reason += "; keys clash, the old song is filtered away"
+        }
         return plan
     }
 
@@ -301,7 +306,8 @@ public nonisolated enum TransitionPlanner {
         guard let outro = section.map({ a.grid(near: $0 + 6) }) ?? a.outro, let intro = b.intro,
               outro.strength >= gridStrength, intro.strength >= gridStrength else { return nil }
         let p = outro.period
-        let candidates: [Double] = [32, 16, 8]
+        // Clashing keys get the shortest blend.
+        let candidates: [Double] = TrackAnalysis.keysClash(a.key, b.key) ? [8] : [32, 16, 8]
         let cueBeat: Double
         let beats: Double
         if let section {

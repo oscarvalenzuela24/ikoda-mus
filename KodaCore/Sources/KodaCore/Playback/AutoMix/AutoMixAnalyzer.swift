@@ -46,6 +46,33 @@ actor AutoMixAnalyzer {
         return result
     }
 
+    /// The measurements of a song held whole on the device, with no network at all.
+    func analysis(held id: String, duration: TimeInterval?) async -> TrackAnalysis? {
+        if let known = memory[id] { return known }
+        if let saved = load(id) {
+            memory[id] = saved
+            return saved
+        }
+        if let task = running[id] { return await task.value }
+        guard let store, store.entry(id)?.isComplete == true else { return nil }
+        let length = duration ?? store.entry(id)?.duration
+        let task = Task.detached(priority: .utility) { () -> TrackAnalysis? in
+            store.beginUse(id)
+            defer { store.endUse(id) }
+            guard let samples = try? await Self.decode(store.fileURL(id), limit: length),
+                  samples.count > Int(TrackAnalyzer.sampleRate * 5) else { return nil }
+            return TrackAnalyzer.analyze(samples)
+        }
+        running[id] = task
+        let result = await task.value
+        running[id] = nil
+        if let result {
+            memory[id] = result
+            save(result, id: id)
+        }
+        return result
+    }
+
     private static func measure(_ stream: ResolvedStream, title: String, store: AudioStore?) async -> TrackAnalysis? {
         let id = stream.videoId
         let began = Date()

@@ -38,6 +38,8 @@ final class AppModel {
     let lastFM: LastFM
     /// Album and playlist track lists kept for listening with no connection (OfflinePages.swift).
     let offlinePages: OfflinePages
+    /// The mix made from downloads (OfflineDJSession.swift), shown at the top of Radio.
+    let offlineDJ = OfflineDJSession()
     /// The video player, beside the songs' (Koda/Video).
     let videos: VideoPlayback
     /// The playing song on Discord; the Mac only, where the Discord app takes it from Koda directly.
@@ -185,7 +187,7 @@ final class AppModel {
         let audio = AudioStore(directory: audioDirectory, cacheLimit: settings.cacheLimit.rawValue)
         player.audioStore = audio
         let lyricsClient = lyrics
-        downloads = Downloads(store: audio, music: music, onDownloaded: { [motionArtwork] song in
+        downloads = Downloads(store: audio, music: music, onDownloaded: { [motionArtwork, player] song in
             // Foto y letra quedan en disco para escuchar sin conexion. La foto
             // primero y persistida como fichero (antes solo URLCache evictable a
             // 600px, y Smart Crop pedia la variante 720: offline no habia portada).
@@ -212,6 +214,8 @@ final class AppModel {
             // Portada extendida guardada con la descarga (§82.34): clips Smart Crop
             // persistentes para la Lock offline; las de streaming no se guardan.
             await SmartCropFallback.generateForDownload(song)
+            // Measured while the file is fresh, so AutoMix and the offline DJ are ready for it.
+            _ = await player.analysis(of: song)
         })
         // Barrido de portadas persistidas huerfanas al arrancar (de descargas ya
         // borradas o cuyo hook aterrizo tras el borrado): hashes de las guardadas,
@@ -224,7 +228,9 @@ final class AppModel {
             }
         }
         player.onResume = { [weak videos] in videos?.pause() }
-        player.onSongStarted = { [library, videos, weak spotifyDJController, weak externalController] song in
+        offlineDJ.restoreTransitions(player)
+        player.onSongStarted = { [library, videos, offlineDJ, weak player, weak spotifyDJController, weak externalController] song in
+            if let player { offlineDJ.songStarted(song, player: player) }
             // Koda suena: fuera cede la escena al momento (el DJ web para, y
             // la sesion externa se pausa en su dispositivo para no duplicar).
             spotifyDJController?.stop()

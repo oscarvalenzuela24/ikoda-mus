@@ -59,7 +59,10 @@ struct RadioView: View {
 
     @ViewBuilder
     private var content: some View {
-        Group { sections }
+        VStack(alignment: .leading, spacing: 30) {
+            OfflineDJCard()
+            sections
+        }
             .task(id: library.recent.first?.id) {
                 let seeds = Taste(library: library, maxSeeds: 8).seeds
                 yourSeeds = seeds.isEmpty ? Array((library.liked + library.taste.songs).prefix(8)) : seeds

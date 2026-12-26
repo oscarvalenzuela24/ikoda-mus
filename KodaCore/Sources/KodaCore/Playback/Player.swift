@@ -1162,6 +1162,12 @@ public final class Player {
         return made
     }
 
+    /// A held song's measurements, made now if they aren't yet: after a download, and for
+    /// the offline DJ to order its set.
+    public func analysis(of song: Song) async -> TrackAnalysis? {
+        await autoMixAnalyzer().analysis(held: song.id, duration: song.duration)
+    }
+
     /// Measure the current song and the one on standby, then plan the handover between them
     /// and arm it. Until it's ready the plain crossfade stays armed.
     private func planAutoMix() {

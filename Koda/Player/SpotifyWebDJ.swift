@@ -63,6 +63,7 @@ final class SpotifyWebDJController {
     private var authRetries = 0
     private var activateWaiters: [CheckedContinuation<Void, Never>] = []
     private var pollTask: Task<Void, Never>?
+    @ObservationIgnored private var spotifyFrames: [WKFrameInfo] = []
     private var playbackFailures = 0
 
     private var lastPositionMs: Double = 0
@@ -132,6 +133,10 @@ final class SpotifyWebDJController {
         configuration.allowsInlineMediaPlayback = true
         configuration.mediaTypesRequiringUserActionForPlayback = []
         #endif
+        // Every frame, not just ours: the SDK sounds from a Spotify iframe, and that frame's
+        // card is the one on the Lock Screen (it read "Spotify Embedded Player").
+        configuration.userContentController.addUserScript(
+            WKUserScript(source: Self.nowPlayingScript, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.loadHTMLString(Self.pageHTML, baseURL: nil)
         webView = view
@@ -642,8 +647,44 @@ final class SpotifyWebDJController {
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: card),
               let json = String(data: data, encoding: .utf8) else { return }
-        Task { _ = await evaluate("window.__musNowPlaying && window.__musNowPlaying(\(json))") }
+        let script = "window.__musNowPlaying && window.__musNowPlaying(\(json))"
+        Task { _ = await evaluate(script) }
+        for frame in spotifyFrames {
+            webView?.evaluateJavaScript(script, in: frame, in: .page, completionHandler: nil)
+        }
     }
+
+    /// The frames inside our page, as they announce themselves. Old ones (a reloaded page)
+    /// fail quietly, so only the latest few are kept.
+    fileprivate func remember(frame: WKFrameInfo) {
+        spotifyFrames = Array((spotifyFrames + [frame]).suffix(4))
+        publishNowPlaying()
+    }
+
+    private static let nowPlayingScript = """
+    window.__musNowPlaying = function(c){
+      var ms = navigator.mediaSession;
+      if (!ms) return;
+      try {
+        ms.metadata = new MediaMetadata({ title: c.title, artist: c.artist, album: c.album,
+          artwork: c.artwork ? [{ src: c.artwork, sizes: '640x640' }] : [] });
+        ms.playbackState = c.paused ? 'paused' : 'playing';
+        document.title = c.title + ' — ' + c.artist;
+      } catch(e){}
+      try {
+        if (c.duration > 0) ms.setPositionState({ duration: c.duration, position: Math.min(c.position, c.duration), playbackRate: 1 });
+      } catch(e){}
+      var on = function(action, name){
+        try { ms.setActionHandler(action, function(d){
+          window.webkit.messageHandlers.musDJ.postMessage({type:'command', data:{ name: name, time: d && d.seekTime }});
+        }); } catch(e){}
+      };
+      on('play','play'); on('pause','pause'); on('nexttrack','next'); on('previoustrack','previous'); on('seekto','seek');
+    };
+    if (window.top !== window) {
+      try { window.webkit.messageHandlers.musDJ.postMessage({type:'frame', data:{}}); } catch(e){}
+    }
+    """
 
     // MARK: Pagina (SDK + puente, acotada al DJ)
 
@@ -675,22 +716,6 @@ final class SpotifyWebDJController {
       };
     }
     var musPlayer = null, musSilentEl = null;
-    window.__musNowPlaying = function(c){
-      var ms = navigator.mediaSession;
-      if (!ms) return;
-      try {
-        ms.metadata = new MediaMetadata({ title: c.title, artist: c.artist, album: c.album,
-          artwork: c.artwork ? [{ src: c.artwork, sizes: '640x640' }] : [] });
-        ms.playbackState = c.paused ? 'paused' : 'playing';
-      } catch(e){}
-      try {
-        if (c.duration > 0) ms.setPositionState({ duration: c.duration, position: Math.min(c.position, c.duration), playbackRate: 1 });
-      } catch(e){}
-      var on = function(action, name){
-        try { ms.setActionHandler(action, function(d){ musPost('command', { name: name, time: d && d.seekTime }); }); } catch(e){}
-      };
-      on('play','play'); on('pause','pause'); on('nexttrack','next'); on('previoustrack','previous'); on('seekto','seek');
-    };
     function musSilentStart(){
       try {
         if (!musSilentEl) {
@@ -772,6 +797,11 @@ private final class DJBridge: NSObject, WKScriptMessageHandler {
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let owner, let body = message.body as? [String: Any] else { return }
         let name = message.name
+        if body["type"] as? String == "frame" {
+            let frame = message.frameInfo
+            Task { @MainActor in owner.remember(frame: frame) }
+            return
+        }
         Task { @MainActor in
             owner.handleBridge(name: name, body: body)
         }

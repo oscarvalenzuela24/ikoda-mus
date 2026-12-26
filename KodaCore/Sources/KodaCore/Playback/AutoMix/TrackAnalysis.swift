@@ -29,7 +29,7 @@ public nonisolated struct BeatGrid: Codable, Sendable, Equatable {
 /// What AutoMix measured in one song's audio, kept per video id.
 public nonisolated struct TrackAnalysis: Codable, Sendable, Equatable {
     /// Bumped whenever the measurements change meaning, so older results are measured again.
-    public static let currentVersion = 3
+    public static let currentVersion = 4
 
     public enum Ending: String, Codable, Sendable {
         /// The song fades itself out over several seconds.
@@ -67,10 +67,21 @@ public nonisolated struct TrackAnalysis: Codable, Sendable, Equatable {
     /// Seconds of sound left out after a long silence near the end (a hidden track): the
     /// song is treated as ending where the silence begins.
     public var hiddenTail: Double = 0
+    /// The song's key: 0–11 the major keys from C, 12–23 the minor ones; nil when unclear.
+    public var key: Int?
 
     public static let envelopeStep = 0.5
 
     public var introLength: Double { max(0, introEnd - musicStart) }
+
+    /// Keys a DJ wouldn't lay over each other: more than one step apart on the circle of
+    /// fifths (a minor key sits with its relative major). Unknown keys never clash.
+    public static func keysClash(_ a: Int?, _ b: Int?) -> Bool {
+        guard let a, let b else { return false }
+        func place(_ key: Int) -> Int { ((key < 12 ? key : (key - 12 + 3) % 12) * 7) % 12 }
+        let apart = abs(place(a) - place(b))
+        return min(apart, 12 - apart) > 1
+    }
 
     /// The song's level around `time`.
     public func level(at time: Double) -> Double {
@@ -146,6 +157,7 @@ public nonisolated enum TrackAnalyzer {
                                      fadeCue: levels.fadeCue, introEnd: levels.introEnd, bpm: nil, tempoConfidence: 0)
         analysis.envelope = levels.envelope
         analysis.hiddenTail = levels.hiddenTail
+        analysis.key = key(samples, sampleRate: sampleRate)
         guard levels.musicEnd - levels.musicStart > 20 else { return analysis }
         let tempo = onsets.tempo(from: levels.musicStart + 2, to: levels.musicEnd - 2)
         analysis.tempoConfidence = tempo.confidence
@@ -167,6 +179,50 @@ public nonisolated enum TrackAnalyzer {
             windowEnd -= 12
         }
         return analysis
+    }
+
+    // MARK: - Key
+
+    /// How much energy falls on each of the twelve notes, matched against the usual shape of
+    /// each major and minor key (Krumhansl–Kessler).
+    static func key(_ samples: [Float], sampleRate: Double) -> Int? {
+        let n = 8192
+        guard samples.count >= n * 4,
+              let dft = try? vDSP.DiscreteFourierTransform(count: n, direction: .forward, transformType: .complexComplex, ofType: Float.self)
+        else { return nil }
+        let hann = vDSP.window(ofType: Float.self, usingSequence: .hanningDenormalized, count: n, isHalfWindow: false)
+        // 65 Hz to 2 kHz: bass and chords; above that it is mostly overtones and drums.
+        let low = Int((65 * Double(n) / sampleRate).rounded(.up)), high = Int(2000 * Double(n) / sampleRate)
+        let notes = (low...high).map { bin -> Int in
+            let midi = 69 + 12 * log2(Double(bin) * sampleRate / Double(n) / 440)
+            return Int(midi.rounded()) % 12
+        }
+        var chroma = [Double](repeating: 0, count: 12)
+        let zeros = [Float](repeating: 0, count: n)
+        var windowed = zeros
+        var start = 0
+        while start + n <= samples.count {
+            for k in 0..<n { windowed[k] = samples[start + k] * hann[k] }
+            let (re, im) = dft.transform(real: windowed, imaginary: zeros)
+            for bin in low...high { chroma[notes[bin - low]] += Double((re[bin] * re[bin] + im[bin] * im[bin]).squareRoot()) }
+            start += n
+        }
+        let major = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88]
+        let minor = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17]
+        func match(_ profile: [Double], tonic: Int) -> Double {
+            let x = (0..<12).map { chroma[($0 + tonic) % 12] }
+            let mx = x.reduce(0, +) / 12, my = profile.reduce(0, +) / 12
+            var top = 0.0, xx = 0.0, yy = 0.0
+            for i in 0..<12 {
+                top += (x[i] - mx) * (profile[i] - my)
+                xx += (x[i] - mx) * (x[i] - mx)
+                yy += (profile[i] - my) * (profile[i] - my)
+            }
+            return xx > 0 ? top / (xx * yy).squareRoot() : 0
+        }
+        let scores = (0..<24).map { match($0 < 12 ? major : minor, tonic: $0 % 12) }
+        guard let best = scores.indices.max(by: { scores[$0] < scores[$1] }), scores[best] >= 0.6 else { return nil }
+        return best
     }
 
     // MARK: - Loudness over time
