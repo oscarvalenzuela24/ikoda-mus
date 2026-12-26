@@ -322,6 +322,7 @@ public final class Player {
         try? session.setActive(true)
         if let keepAlive = externalKeepAlive {
             if keepAlive.timeControlStatus != .playing { keepAlive.play() }
+            claimNowPlaying()
             return
         }
         let keepAlive = AVQueuePlayer()
@@ -337,7 +338,15 @@ public final class Player {
         }
         externalNowPlayingSession = npSession
         keepAlive.play()
-        npSession.becomeActiveIfPossible(completion: nil)
+        claimNowPlaying()
+    }
+
+    /// Asked again on every call: the system can refuse while the silent player is still
+    /// starting, and another app (or WebKit) can take Now Playing later.
+    private func claimNowPlaying() {
+        externalNowPlayingSession?.becomeActiveIfPossible { @Sendable active in
+            if !active { AutoMixLog.note("external session could not become Now Playing") }
+        }
     }
 
     /// Apaga el player mudo y suelta la sesión: el Lock vuelve a la cola local.
@@ -354,6 +363,13 @@ public final class Player {
     private func startExternalKeepAlive() {}
     private func stopExternalKeepAlive() {}
     #endif
+
+    /// Brings the silent player and its Now Playing claim back if the system stopped them.
+    /// Only for sessions sounding on another device: here it would cut into the DJ's audio.
+    public func reassertExternalNowPlaying() {
+        guard externalSessionOwnsNowPlaying else { return }
+        startExternalKeepAlive()
+    }
 
     private func offerExternal(_ command: ExternalPlaybackCommand) -> Bool {
         externalCommandHandler?(command) ?? false
@@ -1716,6 +1732,7 @@ public final class Player {
                     self.avPlayer.pause()
                     self.sampleTime()
                 case .ended:
+                    if self.externalSessionOwnsNowPlaying { self.reassertExternalNowPlaying() }
                     if self.resumeAfterInterruption, options.contains(.shouldResume) { self.resume() } else if self.resumeAfterInterruption { self.pause(from: "an interruption ending without resume") }
                     self.resumeAfterInterruption = false
                 default: break

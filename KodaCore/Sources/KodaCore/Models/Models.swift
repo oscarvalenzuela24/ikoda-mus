@@ -255,7 +255,7 @@ public struct ShelfPage: Sendable {
     }
 }
 
-public struct AlbumPage: Sendable {
+public struct AlbumPage: Codable, Sendable {
     public var album: AlbumSummary
     public var description: String?
     /// "14 songs • 56 minutes".
@@ -286,7 +286,7 @@ public struct ArtistPage: Sendable {
     public var playlists: [PlaylistSummary] = []
 }
 
-public struct PlaylistPage: Sendable {
+public struct PlaylistPage: Codable, Sendable {
     public var playlist: PlaylistSummary
     public var author: String?
     public var detailLine: String?

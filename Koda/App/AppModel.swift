@@ -36,6 +36,8 @@ final class AppModel {
     /// Sesion de Spotify sonando fuera (Alexa/app), reflejada en el reproductor.
     let spotifyExternal: SpotifyExternalSessionController?
     let lastFM: LastFM
+    /// Album and playlist track lists kept for listening with no connection (OfflinePages.swift).
+    let offlinePages: OfflinePages
     /// The video player, beside the songs' (Koda/Video).
     let videos: VideoPlayback
     /// The playing song on Discord; the Mac only, where the Discord app takes it from Koda directly.
@@ -139,6 +141,7 @@ final class AppModel {
             try await music.songDetails(id)?.album
         }
         player = Player(music: music, storageDirectory: directory)
+        offlinePages = OfflinePages(directory: directory.appending(path: "Pages"))
         let spotifyAuth = SpotifyAuth(directory: directory)
         self.spotifyAuth = spotifyAuth
         let spotifyAPI = SpotifyAPIClient(auth: spotifyAuth)
@@ -517,8 +520,8 @@ final class AppModel {
         Task {
             do {
                 let songs = switch collection {
-                case .album(let album): try await music.album(album.id).songs
-                case .playlist(let playlist): try await music.playlist(playlist.id).songs
+                case .album(let album): try await albumPage(album).songs
+                case .playlist(let playlist): try await playlistPage(playlist.id).songs
                 }
                 guard !songs.isEmpty else { return }
                 player.play(songs, startAt: shuffled ? Int.random(in: 0..<songs.count) : 0, shuffled: shuffled)

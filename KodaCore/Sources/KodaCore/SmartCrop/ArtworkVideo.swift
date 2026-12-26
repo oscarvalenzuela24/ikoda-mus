@@ -654,41 +654,45 @@ public enum ArtworkVideoMaker {
     public static func makeClips(image: UIImage, hash: String, dir: URL, fullBleed: Bool = false, allowBackground: Bool = false, onTallDone: (() -> Void)? = nil, shape: MotionArtwork.Shape? = nil) {
         let bgEntry = ArtworkComposer.isBackgrounded
         if bgEntry && !allowBackground { return }
-        let skipTallForBackground = bgEntry && FileManager.default.fileExists(atPath: dir.appendingPathComponent("art-\(hash)_3x4v16b.mp4").path) // _b final: no escribir un _a provisional al lado; el cuadrado si se rinde
-        // El nombre lo decide la imagen QUE SE GENERA (resuelta), no la preferencia del llamador.
-        let dec: ArtworkHybridV12.Decision?
-        if let cg0 = ArtworkComposer.normalizedForDecision(image) {
-            dec = ArtworkComposer.resolvedDecision(cg: cg0, preferFull: fullBleed)
-        } else { dec = nil }
-        let resolved = dec?.useCrop ?? fullBleed
-        let provisionalDec = dec?.provisional ?? false
-        let tallURL = dir.appendingPathComponent("art-\(hash)_3x4v16\(resolved ? "b" : "a").mp4")
-        let tallJpegURL = dir.appendingPathComponent("art-\(hash)_tall16\(resolved ? "b" : "a").jpg")
-        if FileManager.default.fileExists(atPath: dir.appendingPathComponent("art-\(hash)_3x4v16a.nv").path) {
-            // Finalizando una provisional: la geometria pudo cambiar con Vision
-            // completo, asi que el render previo no vale como final.
-            try? FileManager.default.removeItem(at: tallURL)
-            try? FileManager.default.removeItem(at: tallJpegURL)
-        }
-        let tallOk = skipTallForBackground ? true : (shape == .square ? true : render(image: image, size: CGSize(width: 720, height: 960), mode: .tall, fullBleed: resolved,
-                            allowBackground: allowBackground, out: tallURL, jpegOut: tallJpegURL, decision: dec))
-        if tallOk && !skipTallForBackground {
-            let nvMarker = dir.appendingPathComponent("art-\(hash)_3x4v16a.nv")
-            if provisionalDec || bgEntry || ArtworkComposer.isBackgrounded {
-                // Provisional: el clip se usa, pero se reevaluara con Vision
-                // completo (el loader no lo da por final mientras exista .nv).
-                try? Data().write(to: nvMarker)
-            } else {
-                try? FileManager.default.removeItem(at: nvMarker)
-                if resolved {
-                    try? FileManager.default.removeItem(at: dir.appendingPathComponent("art-\(hash)_3x4v16a.mp4"))
-                    try? FileManager.default.removeItem(at: dir.appendingPathComponent("art-\(hash)_tall16a.jpg"))
-                } else {
-                    try? FileManager.default.removeItem(at: dir.appendingPathComponent("art-\(hash)_3x4v16b.mp4"))
-                    try? FileManager.default.removeItem(at: dir.appendingPathComponent("art-\(hash)_tall16b.jpg"))
-                }
+        // A square-only request must leave the tall clip alone: it used to delete a
+        // provisional one without writing it again, and ran Vision for nothing.
+        if shape != .square {
+            let skipTallForBackground = bgEntry && FileManager.default.fileExists(atPath: dir.appendingPathComponent("art-\(hash)_3x4v16b.mp4").path) // _b final: no escribir un _a provisional al lado; el cuadrado si se rinde
+            // El nombre lo decide la imagen QUE SE GENERA (resuelta), no la preferencia del llamador.
+            let dec: ArtworkHybridV12.Decision?
+            if let cg0 = ArtworkComposer.normalizedForDecision(image) {
+                dec = ArtworkComposer.resolvedDecision(cg: cg0, preferFull: fullBleed)
+            } else { dec = nil }
+            let resolved = dec?.useCrop ?? fullBleed
+            let provisionalDec = dec?.provisional ?? false
+            let tallURL = dir.appendingPathComponent("art-\(hash)_3x4v16\(resolved ? "b" : "a").mp4")
+            let tallJpegURL = dir.appendingPathComponent("art-\(hash)_tall16\(resolved ? "b" : "a").jpg")
+            if !bgEntry && FileManager.default.fileExists(atPath: dir.appendingPathComponent("art-\(hash)_3x4v16a.nv").path) {
+                // Finalizando una provisional: la geometria pudo cambiar con Vision
+                // completo, asi que el render previo no vale como final.
+                try? FileManager.default.removeItem(at: tallURL)
+                try? FileManager.default.removeItem(at: tallJpegURL)
             }
-            onTallDone?()
+            let tallOk = skipTallForBackground ? true : render(image: image, size: CGSize(width: 720, height: 960), mode: .tall, fullBleed: resolved,
+                                allowBackground: allowBackground, out: tallURL, jpegOut: tallJpegURL, decision: dec)
+            if tallOk && !skipTallForBackground {
+                let nvMarker = dir.appendingPathComponent("art-\(hash)_3x4v16a.nv")
+                if provisionalDec || bgEntry || ArtworkComposer.isBackgrounded {
+                    // Provisional: el clip se usa, pero se reevaluara con Vision
+                    // completo (el loader no lo da por final mientras exista .nv).
+                    try? Data().write(to: nvMarker)
+                } else {
+                    try? FileManager.default.removeItem(at: nvMarker)
+                    if resolved {
+                        try? FileManager.default.removeItem(at: dir.appendingPathComponent("art-\(hash)_3x4v16a.mp4"))
+                        try? FileManager.default.removeItem(at: dir.appendingPathComponent("art-\(hash)_tall16a.jpg"))
+                    } else {
+                        try? FileManager.default.removeItem(at: dir.appendingPathComponent("art-\(hash)_3x4v16b.mp4"))
+                        try? FileManager.default.removeItem(at: dir.appendingPathComponent("art-\(hash)_tall16b.jpg"))
+                    }
+                }
+                onTallDone?()
+            }
         }
         if ArtworkComposer.isBackgrounded && !allowBackground { return }
         if shape == .tall { return }

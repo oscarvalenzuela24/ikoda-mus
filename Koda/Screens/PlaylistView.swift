@@ -149,7 +149,7 @@ struct PlaylistView: View {
     private func load() async {
         state = .loading
         do {
-            let page = try await app.music.playlist(summary.id)
+            let page = try await app.playlistPage(summary.id)
             songs = page.songs
             continuation = page.continuation
             state = .loaded(page)
@@ -181,5 +181,10 @@ struct PlaylistView: View {
         guard let page = try? await app.music.playlistMore(token) else { return }
         songs += page.songs
         continuation = page.continuation
+        if var whole = state.value {
+            whole.songs = songs
+            whole.continuation = continuation
+            app.keepOffline(whole)
+        }
     }
 }

@@ -68,6 +68,17 @@ public enum SmartCropLoader {
 
     private static let inFlight = InFlight()
 
+    /// Encoding blocks its thread while the writer drains, so it runs outside Swift's
+    /// shared pool, and two at a time: a batch of downloads must not heat the phone or
+    /// starve the rest of the app.
+    private static let renderQueue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.name = "mus.artwork.render"
+        queue.maxConcurrentOperationCount = 2
+        queue.qualityOfService = .utility
+        return queue
+    }()
+
     /// Genera (o reutiliza) los clips de una portada ya descargada.
     /// `makeClips` es sincrono y pesado: corre en un task desacoplado,
     /// compartido entre llamantes simultaneos de la misma portada. Un clip
@@ -84,8 +95,15 @@ public enum SmartCropLoader {
         // Final = existe y NO esta marcado provisional. El ambiental final
         // (_a sin marca) tambien cuenta: no hay que regenerarlo en cada play.
         let finalTall = !exists(marker) ? (exists(tallB) ? tallB : (exists(tallA) ? tallA : nil)) : nil
-        if exists(squareURL), let finalTall {
-            return (squareURL, finalTall)
+        // Only what was asked for has to be there.
+        let hasSquare = exists(squareURL)
+        let ready = switch shape {
+        case .square?: hasSquare
+        case .tall?: finalTall != nil
+        default: hasSquare && finalTall != nil
+        }
+        if ready {
+            return (hasSquare ? squareURL : nil, finalTall)
         }
         if await inFlight.claim(hash) == false {
             // Otro llamante (Now Playing / pantalla completa / Lock Screen)
@@ -107,11 +125,16 @@ public enum SmartCropLoader {
                 return (exists(squareURL) ? squareURL : nil, tall)
             }
         }
-        let result = await Task.detached(priority: .utility) {
-            ArtworkVideoMaker.makeClips(image: image, hash: hash, dir: directory, allowBackground: allowBackground, shape: shape)
-            let tall = exists(tallB) ? tallB : (exists(tallA) ? tallA : nil)
-            return (exists(squareURL) ? squareURL : nil, tall)
-        }.value
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            renderQueue.addOperation {
+                autoreleasepool {
+                    ArtworkVideoMaker.makeClips(image: image, hash: hash, dir: directory, allowBackground: allowBackground, shape: shape)
+                }
+                done.resume()
+            }
+        }
+        let tall = exists(tallB) ? tallB : (exists(tallA) ? tallA : nil)
+        let result: (square: URL?, tall: URL?) = (exists(squareURL) ? squareURL : nil, tall)
         await inFlight.release(hash)
         if await inFlight.claimPrune() {
             prune(directory: directory, maxBytes: 400_000_000)

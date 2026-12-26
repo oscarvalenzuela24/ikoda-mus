@@ -461,6 +461,16 @@ final class SpotifyWebDJController {
             }
         case "state":
             applyState(data)
+        case "command":
+            // Lock Screen buttons pressed on the page's own Now Playing card.
+            switch data["name"] as? String {
+            case "play": _ = handle(.play)
+            case "pause": _ = handle(.pause)
+            case "next": _ = handle(.next)
+            case "previous": _ = handle(.previous)
+            case "seek": if let time = data["time"] as? Double { _ = handle(.seek(time)) }
+            default: break
+            }
         case "error":
             handleSDKError(kind: data["kind"] as? String ?? "", message: data["message"] as? String ?? "")
         default:
@@ -615,6 +625,24 @@ final class SpotifyWebDJController {
             center.nowPlayingInfo = info
             center.playbackState = isPaused ? .paused : .playing
         }
+        publishWebNowPlaying()
+    }
+
+    /// The DJ sounds from WebKit's process, and iOS gives the Lock Screen to whoever makes
+    /// the sound: the page has to describe the song itself, or nothing of ours shows.
+    private func publishWebNowPlaying() {
+        let card: [String: Any] = [
+            "title": stateTitle.isEmpty ? "DJ de Spotify" : stateTitle,
+            "artist": stateArtist.isEmpty ? "Spotify DJ" : stateArtist,
+            "album": lastAlbumName ?? "",
+            "artwork": lastArtworkURL?.absoluteString ?? "",
+            "duration": lastDurationMs / 1000,
+            "position": position(),
+            "paused": isPaused,
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: card),
+              let json = String(data: data, encoding: .utf8) else { return }
+        Task { _ = await evaluate("window.__musNowPlaying && window.__musNowPlaying(\(json))") }
     }
 
     // MARK: Pagina (SDK + puente, acotada al DJ)
@@ -647,10 +675,26 @@ final class SpotifyWebDJController {
       };
     }
     var musPlayer = null, musSilentEl = null;
+    window.__musNowPlaying = function(c){
+      var ms = navigator.mediaSession;
+      if (!ms) return;
+      try {
+        ms.metadata = new MediaMetadata({ title: c.title, artist: c.artist, album: c.album,
+          artwork: c.artwork ? [{ src: c.artwork, sizes: '640x640' }] : [] });
+        ms.playbackState = c.paused ? 'paused' : 'playing';
+      } catch(e){}
+      try {
+        if (c.duration > 0) ms.setPositionState({ duration: c.duration, position: Math.min(c.position, c.duration), playbackRate: 1 });
+      } catch(e){}
+      var on = function(action, name){
+        try { ms.setActionHandler(action, function(d){ musPost('command', { name: name, time: d && d.seekTime }); }); } catch(e){}
+      };
+      on('play','play'); on('pause','pause'); on('nexttrack','next'); on('previoustrack','previous'); on('seekto','seek');
+    };
     function musSilentStart(){
       try {
         if (!musSilentEl) {
-          var rate = 8000, bytes = rate;
+          var rate = 8000, bytes = rate * 10;
           var buf = new ArrayBuffer(44 + bytes);
           var v = new DataView(buf);
           function ws(o, str){ for (var i=0;i<str.length;i++) v.setUint8(o+i, str.charCodeAt(i)); }

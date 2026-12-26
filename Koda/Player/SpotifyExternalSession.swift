@@ -219,6 +219,7 @@ final class SpotifyExternalSessionController {
             }
             guard isActive, sessionGeneration == generation else { return }
             emptyPolls = 0
+            player.reassertExternalNowPlaying()
             if !state.deviceId.isEmpty, state.deviceId != deviceId {
                 deviceId = state.deviceId
             }

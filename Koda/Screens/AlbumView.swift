@@ -256,7 +256,7 @@ struct AlbumView: View {
     private func load() async {
         state = .loading
         do {
-            let page = try await app.music.album(summary.id)
+            let page = try await app.albumPage(summary)
             state = .loaded(page)
             if summary.artwork == nil { await palette.load(page.album.artwork) }
             await lookAround(page)
