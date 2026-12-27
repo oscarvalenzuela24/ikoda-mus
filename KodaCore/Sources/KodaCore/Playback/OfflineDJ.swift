@@ -22,6 +22,21 @@ public nonisolated enum OfflineDJ {
         case mix, calm, energetic
     }
 
+    /// `count` songs from the ones not heard this round, so every held song plays before one
+    /// comes back. Favourites only lean towards the front of a round. When too few are left the
+    /// draw is completed from those already heard and a new round begins.
+    public static func draw(_ songs: [Song], heard: Set<String>, count: Int, affinity: (Song) -> Double,
+                            jitter: () -> Double = { .random(in: 0..<1) }) -> (songs: [Song], heard: Set<String>) {
+        func shuffled(_ pool: [Song]) -> [Song] {
+            let keyed = pool.map { (song: $0, order: affinity($0) * 0.3 + jitter()) }
+            return keyed.sorted { $0.order > $1.order }.map(\.song)
+        }
+        var drawn = Array(shuffled(songs.filter { !heard.contains($0.id) }).prefix(count))
+        guard drawn.count < count else { return (drawn, heard) }
+        drawn += shuffled(songs.filter { heard.contains($0.id) }).prefix(count - drawn.count)
+        return (drawn, [])
+    }
+
     /// The `count` tracks that suit the mood: the quietest and slowest, or the other end.
     public static func pick(_ tracks: [Track], mood: Mood, count: Int) -> [Track] {
         guard mood != .mix, tracks.count > count else { return Array(tracks.prefix(count)) }
@@ -55,7 +70,7 @@ public nonisolated enum OfflineDJ {
             let recent = before.map { $0.song.artists.first?.name ?? $0.song.artistLine }
             func score(_ i: Int) -> Double {
                 let track = tracks[i]
-                var total = track.affinity + jitter() * 0.5 - abs(energy(i) - target)
+                var total = track.affinity * 0.3 + jitter() * 0.5 - abs(energy(i) - target)
                 if recent.contains(track.song.artists.first?.name ?? track.song.artistLine) { total -= 1 }
                 if let last = before.last.map(\.analysis) {
                     if let gap = tempoGap(last?.bpm, track.analysis?.bpm) { total += 0.8 - min(0.8, gap * 8) }
@@ -81,7 +96,7 @@ public nonisolated enum OfflineDJ {
     public static func note(from a: TrackAnalysis?, to b: TrackAnalysis?) -> String {
         guard let a, let b else { return "Mezcla suave" }
         var parts: [String] = []
-        if let gap = tempoGap(a.bpm, b.bpm), gap <= TransitionPlanner.maxStretch { parts.append("mismo ritmo") }
+        if let gap = tempoGap(a.bpm, b.bpm), gap <= 0.03 { parts.append("ritmo parecido") }
         if a.key != nil, b.key != nil, !TrackAnalysis.keysClash(a.key, b.key) { parts.append("tonalidad afín") }
         if parts.isEmpty { return b.bodyDb > a.bodyDb + 2 ? "Sube la energía" : "Cambio de ambiente" }
         let text = parts.joined(separator: " y ")

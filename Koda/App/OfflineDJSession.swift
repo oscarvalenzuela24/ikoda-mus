@@ -21,6 +21,8 @@ final class OfflineDJSession {
     @ObservationIgnored private var set: [OfflineDJ.Track] = []
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var extending = false
+    /// The mood of the set now playing; `mood` can be changed meanwhile for the next one.
+    @ObservationIgnored private var setMood = OfflineDJ.Mood.mix
     /// Set once the app is built: the player reports songs before that can be passed in.
     @ObservationIgnored weak var app: AppModel?
 
@@ -38,7 +40,7 @@ final class OfflineDJSession {
     func playable(app: AppModel) -> [Song] {
         var seen = Set<String>()
         return (app.player.audioStore?.completeSongs ?? []).filter { song in
-            !song.isVideo && (song.duration ?? 180) >= 60 && !app.library.isHidden(song)
+            (song.duration ?? 180) >= 60 && !app.library.isHidden(song)
                 && seen.insert((song.title + "\n" + song.artistLine).lowercased()).inserted
         }
     }
@@ -49,14 +51,13 @@ final class OfflineDJSession {
         guard held.count > 1 else { return }
         app.spotifyDJ?.stop()
         app.spotifyExternal?.stop(pauseDevice: true)
-        let mood = mood
-        // A calmer or livelier set needs more to choose from.
-        let drawn = draw(held, app: app, count: mood == .mix ? Self.setLength : Self.setLength * 2)
+        setMood = mood
+        let drawn = draw(held, app: app)
         state = .preparing(done: 0, total: drawn.count)
         task = Task {
             let tracks = await measure(drawn, app: app) { done in state = .preparing(done: done, total: drawn.count) }
             if Task.isCancelled { return }
-            set = OfflineDJ.sequence(OfflineDJ.pick(tracks, mood: mood, count: Self.setLength))
+            set = OfflineDJ.sequence(suited(tracks))
             rememberTransitions(app.player.transitions)
             app.player.transitions = .autoMix
             state = .playing
@@ -77,39 +78,64 @@ final class OfflineDJSession {
             finish(player: app.player)
             return
         }
+        remember([song.id], for: setMood)
+        if setMood != .mix { remember([song.id], for: .mix) }
         if set.count - i <= 3 { extend(app: app) }
     }
 
     private func extend(app: AppModel) {
-        guard !extending else { return }
+        guard !extending, let last = set.last else { return }
+        // What has played leaves the set, so a small library can come round again.
+        if let current = app.player.current?.id, let i = set.firstIndex(where: { $0.song.id == current }) {
+            set.removeFirst(i)
+        }
         let used = Set(set.map(\.song.id))
         let left = playable(app: app).filter { !used.contains($0.id) }
         guard !left.isEmpty else { return }
         extending = true
-        let drawn = draw(left, app: app, count: Self.setLength)
+        let drawn = draw(left, app: app)
         task = Task {
             defer { extending = false }
             let tracks = await measure(drawn, app: app) { _ in }
             guard !Task.isCancelled, state == .playing else { return }
-            let more = OfflineDJ.sequence(tracks, after: set.last)
+            let more = OfflineDJ.sequence(suited(tracks), after: last)
             set += more
             app.player.addToQueue(more.map(\.song))
         }
     }
 
-    /// Favourites are likelier to be drawn, but everything held has a chance.
-    private func draw(_ songs: [Song], app: AppModel, count: Int) -> [(song: Song, affinity: Double)] {
+    /// The next stretch's candidates, from what this round hasn't played. A calmer or livelier
+    /// set needs more to choose from.
+    private func draw(_ songs: [Song], app: AppModel) -> [(song: Song, affinity: Double)] {
         let liked = Set(app.library.liked.map(\.id))
-        let plays = songs.map { app.library.plays(of: $0) }
-        let most = Double(max(1, plays.max() ?? 1))
-        return zip(songs, plays)
-            .map { song, played in
-                let affinity = (liked.contains(song.id) ? 0.6 : 0) + 0.4 * Double(played) / most
-                return (song: song, affinity: affinity, order: affinity + .random(in: 0..<1))
-            }
-            .sorted { $0.order > $1.order }
-            .prefix(count)
-            .map { (song: $0.song, affinity: $0.affinity) }
+        let most = Double(max(1, songs.map { app.library.plays(of: $0) }.max() ?? 1))
+        let scores = songs.map { (liked.contains($0.id) ? 0.6 : 0) + 0.4 * Double(app.library.plays(of: $0)) / most }
+        let affinities = Dictionary(zip(songs.map(\.id), scores), uniquingKeysWith: { first, _ in first })
+        let result = OfflineDJ.draw(songs, heard: heard(for: setMood),
+                                    count: setMood == .mix ? Self.setLength : Self.setLength * 2,
+                                    affinity: { affinities[$0.id] ?? 0 })
+        UserDefaults.standard.set(Array(result.heard), forKey: Self.heardKey(setMood))
+        return result.songs.map { (song: $0, affinity: affinities[$0.id] ?? 0) }
+    }
+
+    /// The ones that fit the set's mood. The rest sit out the round, or a calm set would end up
+    /// made of the loud songs it kept passing over.
+    private func suited(_ tracks: [OfflineDJ.Track]) -> [OfflineDJ.Track] {
+        let picked = OfflineDJ.pick(tracks, mood: setMood, count: Self.setLength)
+        let kept = Set(picked.map(\.song.id))
+        remember(tracks.map(\.song.id).filter { !kept.contains($0) }, for: setMood)
+        return picked
+    }
+
+    private static func heardKey(_ mood: OfflineDJ.Mood) -> String { "koda.offlineDJ.heard.\(mood.rawValue)" }
+
+    private func heard(for mood: OfflineDJ.Mood) -> Set<String> {
+        Set(UserDefaults.standard.stringArray(forKey: Self.heardKey(mood)) ?? [])
+    }
+
+    private func remember(_ ids: [String], for mood: OfflineDJ.Mood) {
+        guard !ids.isEmpty else { return }
+        UserDefaults.standard.set(Array(heard(for: mood).union(ids)), forKey: Self.heardKey(mood))
     }
 
     /// Three at a time: most were measured when downloaded, and decoding the rest is heavy.

@@ -35,8 +35,7 @@ struct AutoMixStudy {
         var cue: Double?
         var beforeEnd: Double?
         var overlap: Double?
-        var rate: Double?
-        var tempoMatch: Double?
+        var tempoGap: Double?
         var reason: String?
     }
 
@@ -79,10 +78,10 @@ struct AutoMixStudy {
             for b in tracks {
                 let plan = TransitionPlanner.plan(from: a.analysis, to: b.analysis,
                                                   context: .init(outgoingEnd: a.duration, albumNeighbours: false))
-                let match = TransitionPlanner.tempoMatch(a.analysis, b.analysis)
+                let gap = TransitionPlanner.tempoGap(a.analysis, b.analysis)
                 pairs.append(Pair(from: a.id, to: b.id, style: plan?.style.rawValue, cue: plan?.cue,
                                   beforeEnd: plan.map { a.duration - $0.cue }, overlap: plan?.overlap,
-                                  rate: plan?.rate, tempoMatch: match?.rate, reason: plan?.reason))
+                                  tempoGap: gap, reason: plan?.reason))
             }
         }
         let encoder = JSONEncoder()

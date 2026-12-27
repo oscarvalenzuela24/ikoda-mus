@@ -446,14 +446,7 @@ public final class Player {
     private struct PlanKey: Equatable {
         var from: UUID
         var to: UUID
-        /// The rate the outgoing song plays at, which the plan's tempo match is made for.
-        var outgoingRate: Double
     }
-
-    /// The rate the playing song was started at: not 1 after an AutoMix transition matched a
-    /// tempo, until the song next starts from a standstill (a playing player's rate is never
-    /// changed; see `follow`).
-    private var heardRate: Double = 1
 
     /// The planned handover from the current occurrence to the standby one.
     private var autoMixPlan: (key: PlanKey, plan: TransitionPlan)?
@@ -580,12 +573,7 @@ public final class Player {
             loadCurrent(at: timeAnchor.position)
         } else {
             restoreStallWaiting()
-            // From a standstill it plays at its own tempo again (`play` is rate 1), which is safe
-            // where changing it while playing isn't; the coming transition is planned anew for it.
-            let wasStretched = heardRate != 1
-            heardRate = 1
             avPlayer.play()
-            if wasStretched { armCrossfade() }
         }
         updateNowPlaying()
     }
@@ -755,7 +743,6 @@ public final class Player {
         disarmCrossfade()
         discardStandby()
         autoMixPlan = nil
-        heardRate = 1
         avPlayer.removeAllItems()
         occurrences = [:]
         preloaded = []
@@ -968,8 +955,7 @@ public final class Player {
             item.forwardPlaybackEndTime = CMTime(seconds: duration, preferredTimescale: 1000)
         }
         item.preferredForwardBufferDuration = 30
-        // AutoMix plays songs a few percent faster or slower to meet a tempo; spectral keeps that clean.
-        item.audioTimePitchAlgorithm = autoMix ? .spectral : .timeDomain
+        item.audioTimePitchAlgorithm = .timeDomain
         return item
     }
 
@@ -1010,7 +996,7 @@ public final class Player {
               let id = occurrences[ObjectIdentifier(item)], item.forwardPlaybackEndTime.isValid else { return }
         let end = item.forwardPlaybackEndTime.seconds
         if autoMix {
-            if let entry = autoMixPlan, entry.key.from == id, standby?.id == entry.key.to, entry.key.outgoingRate == heardRate,
+            if let entry = autoMixPlan, entry.key.from == id, standby?.id == entry.key.to,
                item.currentTime().seconds < entry.plan.cue - Self.autoMixLead {
                 let moment = max(0.1, entry.plan.cue - Self.autoMixLead)
                 let at = NSValue(time: CMTime(seconds: moment, preferredTimescale: 600))
@@ -1056,8 +1042,6 @@ public final class Player {
         guard let next = standby else { return }
         standby = nil
         autoMixPlan = nil
-        // `play` below starts it at its own tempo.
-        heardRate = 1
         retireMain(fading: fade)
         adopt(next.player)
         currentStream = next.stream
@@ -1186,7 +1170,7 @@ public final class Player {
               let fromId = occurrences[ObjectIdentifier(item)], let from = queue.current, from.id == fromId,
               let next = standby, let to = queue.peekNext(automatic: true), to.id == next.id,
               let fromStream = currentStream, fromStream.videoId == from.song.id else { return }
-        let key = PlanKey(from: fromId, to: next.id, outgoingRate: heardRate)
+        let key = PlanKey(from: fromId, to: next.id)
         if autoMixPlan?.key == key || planning == key { return }
         planning = key
         let analyzer = autoMixAnalyzer()
@@ -1204,8 +1188,7 @@ public final class Player {
                 AutoMixLog.note("plan \(from.song.title) → \(to.song.title): no measurements, plain crossfade")
                 return
             }
-            guard let plan = TransitionPlanner.plan(from: a, to: b, context: .init(outgoingEnd: end, albumNeighbours: neighbours,
-                                                                                    outgoingRate: key.outgoingRate)) else {
+            guard let plan = TransitionPlanner.plan(from: a, to: b, context: .init(outgoingEnd: end, albumNeighbours: neighbours)) else {
                 AutoMixLog.note("plan \(from.song.title) → \(to.song.title): too short to mix, plain crossfade")
                 return
             }
@@ -1217,7 +1200,7 @@ public final class Player {
             }
             guard autoMix, queue.current?.id == fromId, standby?.id == next.id else { return }
             if player.status == .readyToPlay, player.rate == 0 {
-                player.preroll(atRate: Float(plan.rate * key.outgoingRate)) { ready in
+                player.preroll(atRate: 1) { ready in
                     if !ready { AutoMixLog.note("preroll of \(to.song.title) didn't finish") }
                 }
             }
@@ -1235,15 +1218,12 @@ public final class Player {
         guard autoMix, wantsToPlay, !stopsAtEndOfSong, let item = avPlayer.currentItem,
               occurrences[ObjectIdentifier(item)] == id, queue.current?.id == id,
               let next = standby, let to = queue.peekNext(automatic: true), next.id == to.id,
-              let entry = autoMixPlan, entry.key == PlanKey(from: id, to: next.id, outgoingRate: heardRate) else {
+              let entry = autoMixPlan, entry.key == PlanKey(from: id, to: next.id) else {
             AutoMixLog.note("cue reached but the queue moved on; no transition")
             return
         }
         let plan = entry.plan
-        // The plan is in the songs' own seconds; the outgoing one may be playing stretched.
-        let outgoingRate = heardRate
-        let playerRate = plan.rate * outgoingRate
-        let overlap = plan.overlap / outgoingRate
+        let overlap = plan.overlap
         let fromTitle = queue.current?.song.title ?? "?"
         let fromArtwork = queue.current?.song.artwork
         let fromDuration = item.forwardPlaybackEndTime.isValid ? item.forwardPlaybackEndTime.seconds : duration
@@ -1273,32 +1253,29 @@ public final class Player {
         applyLoudness(next.stream.loudnessDb)
         if incomingDSP == nil, plan.style != .gapless { startFadeIn(over: max(0.5, min(overlap, 3))) } else { cancelFadeIn() }
         scheduledStart = Date().addingTimeInterval(max(0, wait))
-        // Set before the queue moves on, so the next transition is planned from this rate.
-        heardRate = playerRate
         if scheduled {
             avPlayer.automaticallyWaitsToMinimizeStalling = false
-            avPlayer.setRate(Float(playerRate), time: .invalid, atHostTime: hostCue)
+            avPlayer.setRate(1, time: .invalid, atHostTime: hostCue)
         } else {
             let player = avPlayer
-            let rate = Float(playerRate)
             Task {
                 try? await Task.sleep(for: .seconds(max(0, wait)))
                 guard self.avPlayer === player, self.wantsToPlay else { return }
-                player.rate = rate
+                player.rate = 1
             }
         }
         currentItemChanged(ObjectIdentifier(next.item))
         // It starts at its entry point, not at zero.
-        timeAnchor = TimeAnchor(position: plan.inStart, date: Date().addingTimeInterval(max(0, wait)), rate: playerRate)
+        timeAnchor = TimeAnchor(position: plan.inStart, date: Date().addingTimeInterval(max(0, wait)), rate: 1)
         updateNowPlaying()
         if plan.style != .gapless {
             let started = Date().addingTimeInterval(max(0, wait))
             mixing = Mixing(style: plan.style, from: fromTitle, to: to.song.title, fromArtwork: fromArtwork, started: started,
                             overlap: overlap, fromPosition: plan.cue, fromDuration: fromDuration,
-                            beat: plan.firstBeat.map { started.addingTimeInterval(($0 - plan.cue) / outgoingRate) },
-                            beatPeriod: plan.beatPeriod.map { $0 / outgoingRate })
+                            beat: plan.firstBeat.map { started.addingTimeInterval($0 - plan.cue) },
+                            beatPeriod: plan.beatPeriod)
         }
-        AutoMixLog.note("start \(fromTitle) → \(to.song.title): \(plan.style.rawValue) at rate \(String(format: "%.4f", playerRate)), "
+        AutoMixLog.note("start \(fromTitle) → \(to.song.title): \(plan.style.rawValue), "
             + (scheduled ? "scheduled on the clock in \(wait.s2) s" : "NOT scheduled (timebase \(item.timebase != nil), ready \(next.item.status == .readyToPlay), airplay \(next.player.isExternalPlaybackActive)); started by timer")
             + ", channels out \(outgoingDSP != nil) in \(incomingDSP != nil)")
         let incoming = avPlayer
@@ -1345,16 +1322,16 @@ public final class Player {
         if mixing != nil { mixing = nil }
         // Open the channel so seeking back over the entry doesn't play the moves again.
         if avPlayer === incoming { incomingDSP?.clear() }
-        // The new song keeps its matched rate, and its scheduled-start buffering, until it next
-        // stops. On iOS 27 a playing AVPlayer's rate or stalling mode changed under it makes
-        // mediaplaybackd begin an interruption and rebuild the route each time, with no end: it
-        // went on "playing" in silence until paused (Espresso looping into itself, eased from
-        // 0.9995 to 1, October 2026). `resume` and `loadCurrent` restore both from a standstill.
-        AutoMixLog.note("done \(plan.style.rawValue); rate stays \(String(format: "%.4f", incoming.rate)) until the song stops")
+        // The new song keeps its scheduled-start buffering until it next stops. On iOS 27 a
+        // playing AVPlayer's rate or stalling mode changed under it makes mediaplaybackd begin
+        // an interruption and rebuild the route each time, with no end: it went on "playing" in
+        // silence until paused. `resume` and `loadCurrent` restore it from a standstill. It is
+        // also why a transition never stretches a song: it could not be undone.
+        AutoMixLog.note("done \(plan.style.rawValue)")
     }
 
     /// Stop following a transition and leave the new song playing plainly: its channel opened
-    /// smoothly. Its rate is left alone while it plays (see `follow`).
+    /// smoothly.
     private func endTransition() {
         transitionTask?.cancel()
         transitionTask = nil

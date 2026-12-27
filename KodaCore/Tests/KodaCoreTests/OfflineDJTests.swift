@@ -34,6 +34,19 @@ struct OfflineDJTests {
         #expect(OfflineDJ.pick(held, mood: .energetic, count: 1).map(\.song.id) == ["fast"])
     }
 
+    @Test func everyHeldSongPlaysBeforeOneComesBack() {
+        let songs = (0..<7).map { Song(id: "\($0)", title: "\($0)", artistLine: "a") }
+        var heard: Set<String> = []
+        var played: [String] = []
+        for _ in 0..<3 {
+            // The first song is the favourite: it may lead a round, never crowd the others out.
+            let drawn = OfflineDJ.draw(songs, heard: heard, count: 3, affinity: { $0.id == "0" ? 1 : 0 })
+            heard = drawn.heard.union(drawn.songs.map(\.id))
+            played += drawn.songs.map(\.id)
+        }
+        #expect(Set(played.prefix(7)).count == 7)
+    }
+
     @Test func findsTheKeyOfAChordProgression() {
         let rate = TrackAnalyzer.sampleRate
         // C, F, G, C: two seconds each.
