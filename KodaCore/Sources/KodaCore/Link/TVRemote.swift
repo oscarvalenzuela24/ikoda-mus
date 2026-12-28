@@ -393,7 +393,7 @@ public final class TVRemote {
             onDJLogin?(challenge)
         case .note(let text):
             guard isAuthenticated, !text.isEmpty else { return }
-            message = text
+            self.message = text
         case .other: break
         }
     }
