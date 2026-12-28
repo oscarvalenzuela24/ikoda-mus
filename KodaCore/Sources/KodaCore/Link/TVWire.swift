@@ -48,6 +48,8 @@ public nonisolated enum TVWire {
         var song: Track?
         var playing = false
         var loading = false
+        /// Spotify's DJ is what plays; its songs have Spotify ids (`sp:…`).
+        var dj = false
         var pos = 0
         var shuffle = false
         var repeatMode = "off"
@@ -55,7 +57,7 @@ public nonisolated enum TVWire {
         var volume: Double?
 
         private enum CodingKeys: String, CodingKey {
-            case song, playing, loading, pos, shuffle, volume
+            case song, playing, loading, dj, pos, shuffle, volume
             case repeatMode = "repeat"
         }
 
@@ -64,6 +66,7 @@ public nonisolated enum TVWire {
             song = try c.decodeIfPresent(Track.self, forKey: .song)
             playing = try c.decodeIfPresent(Bool.self, forKey: .playing) ?? false
             loading = try c.decodeIfPresent(Bool.self, forKey: .loading) ?? false
+            dj = try c.decodeIfPresent(Bool.self, forKey: .dj) ?? false
             pos = try c.decodeIfPresent(Int.self, forKey: .pos) ?? 0
             shuffle = try c.decodeIfPresent(Bool.self, forKey: .shuffle) ?? false
             repeatMode = try c.decodeIfPresent(String.self, forKey: .repeatMode) ?? "off"
@@ -80,6 +83,10 @@ public nonisolated enum TVWire {
         case queue([Track])
         /// What was changed in the TV's library, oldest first, up to its change number `last`.
         case libraryChanges([TVLibraryChange], last: Int)
+        /// The DJ was asked for and the TV has no Spotify: authorize it against this PKCE challenge.
+        case djLogin(challenge: String)
+        /// Something for the listener to read.
+        case note(String)
         case other
 
         init(line: Data) throws {
@@ -95,6 +102,8 @@ public nonisolated enum TVWire {
                 var items: [Track]?
                 var ops: [TVLibraryChange.JSONFields]?
                 var last: Int?
+                var challenge: String?
+                var text: String?
             }
             let decoder = JSONDecoder()
             let head = try decoder.decode(Head.self, from: line)
@@ -106,6 +115,8 @@ public nonisolated enum TVWire {
             case "state": self = .state(try decoder.decode(State.self, from: line))
             case "queue": self = .queue(head.items ?? [])
             case "lib_ops": self = .libraryChanges((head.ops ?? []).compactMap(TVLibraryChange.init), last: head.last ?? 0)
+            case "dj_login": self = .djLogin(challenge: head.challenge ?? "")
+            case "note": self = .note(head.text ?? "")
             default: self = .other
             }
         }
@@ -128,6 +139,9 @@ public nonisolated enum TVWire {
         case jump(Int, id: String)
         case remove(Int, id: String)
         case move(Int, id: String, to: Int)
+        case dj
+        /// Spotify's answer to the TV's challenge; worth nothing without the TV's half.
+        case djCode(String, client: String)
 
         /// The message and its line end, ready for the socket.
         var line: Data {
@@ -154,6 +168,8 @@ public nonisolated enum TVWire {
             case .add(let songs): o = ["a": "add", "songs": songs.map(\.object)]
             case .jump(let i, let id): o = ["a": "jump", "i": i, "id": id]
             case .remove(let i, let id): o = ["a": "remove", "i": i, "id": id]
+            case .dj: o = ["a": "dj"]
+            case .djCode(let code, let client): o = ["a": "dj_code", "code": code, "client": client]
             case .move(let i, let id, let to): o = ["a": "move", "i": i, "id": id, "to": to]
             }
             if o["t"] == nil { o["t"] = "cmd" }

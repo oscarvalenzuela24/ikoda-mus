@@ -72,6 +72,21 @@ struct TVLinkTests {
         #expect(TVWire.window([local], startAt: 0, shuffled: false) == nil)
     }
 
+    @Test func theDJOnTheTV() throws {
+        #expect(try TVWire.Incoming(line: Data(#"{"t":"dj_login","challenge":"abc"}"#.utf8)) == .djLogin(challenge: "abc"))
+        #expect(try TVWire.Incoming(line: Data(#"{"t":"note","text":"Hola"}"#.utf8)) == .note("Hola"))
+        guard case .state(let state) = try TVWire.Incoming(line: Data(#"{"t":"state","dj":true,"playing":true,"song":{"id":"sp:4uLU6hMCjMI75M1A2tKUQC","title":"T"}}"#.utf8)) else {
+            Issue.record("not a state")
+            return
+        }
+        #expect(state.dj)
+        #expect(state.song?.song.id == "sp:4uLU6hMCjMI75M1A2tKUQC")
+        let code = try object(.djCode("c", client: "id"))
+        #expect(code["t"] as? String == "cmd")
+        #expect(code["a"] as? String == "dj_code")
+        #expect(code["client"] as? String == "id")
+    }
+
     // MARK: - The library on the TV
 
     @MainActor @Test func whatChangedOnTheTVChangesHere() throws {

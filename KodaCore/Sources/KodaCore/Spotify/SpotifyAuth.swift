@@ -155,7 +155,38 @@ public final class SpotifyAuth {
         let generation = authGeneration
 
         let verifier = Self.randomString(64)
-        let challenge = Self.pkceChallenge(verifier)
+        let code = try await authorizationCode(clientId: clientId, challenge: Self.pkceChallenge(verifier))
+        let resp = try await tokenRequest([
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": Self.redirectURI,
+            "client_id": clientId,
+            "code_verifier": verifier,
+        ])
+        guard let refresh = resp.refresh_token, !refresh.isEmpty else {
+            throw SpotifyError.http(200, "Spotify no devolvio refresh token")
+        }
+        let newTokens = SpotifyTokens(access: resp.access_token, refresh: refresh, expiresAt: Date().addingTimeInterval(resp.expires_in ?? 3600), clientId: clientId)
+        guard generation == authGeneration else { throw SpotifyError.cancelled }
+        tokens = newTokens
+        saveTokens(newTokens)
+        isConnected = true
+        await refreshProfile()
+    }
+
+    /// Una sesion de Spotify para la tele: ella pone el reto y guarda su mitad, y aqui solo pasa el
+    /// codigo. Es un permiso aparte: compartir el token de este iPhone lo invalidaria al rotar.
+    public func authorizeTelevision(challenge: String) async throws -> (code: String, clientId: String) {
+        guard !isConnecting else { throw SpotifyError.cancelled }
+        let clientId = (tokens?.clientId ?? self.clientId).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clientId.isEmpty else { throw SpotifyError.missingClientId }
+        isConnecting = true
+        defer { isConnecting = false }
+        let code = try await authorizationCode(clientId: clientId, challenge: challenge)
+        return (code, clientId)
+    }
+
+    private func authorizationCode(clientId: String, challenge: String) async throws -> String {
         let state = Self.randomString(32)
         var comps = URLComponents(string: "https://accounts.spotify.com/authorize")!
         comps.queryItems = [
@@ -169,7 +200,7 @@ public final class SpotifyAuth {
         ]
         guard let url = comps.url else { throw SpotifyError.noCode }
         let context = SpotifyPresentationContext()
-        let code: String = try await withTaskCancellationHandler {
+        return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (cont: CheckedContinuation<String, Error>) in
                 var session: ASWebAuthenticationSession?
                 let s = ASWebAuthenticationSession(url: url, callbackURLScheme: "koda-spotify") { callbackURL, error in
@@ -206,22 +237,6 @@ public final class SpotifyAuth {
         } onCancel: {
             Self.box.cancelAll()
         }
-        let resp = try await tokenRequest([
-            "grant_type": "authorization_code",
-            "code": code,
-            "redirect_uri": Self.redirectURI,
-            "client_id": clientId,
-            "code_verifier": verifier,
-        ])
-        guard let refresh = resp.refresh_token, !refresh.isEmpty else {
-            throw SpotifyError.http(200, "Spotify no devolvio refresh token")
-        }
-        let newTokens = SpotifyTokens(access: resp.access_token, refresh: refresh, expiresAt: Date().addingTimeInterval(resp.expires_in ?? 3600), clientId: clientId)
-        guard generation == authGeneration else { throw SpotifyError.cancelled }
-        tokens = newTokens
-        saveTokens(newTokens)
-        isConnected = true
-        await refreshProfile()
     }
 
     public func disconnect() {

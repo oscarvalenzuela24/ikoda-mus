@@ -186,6 +186,11 @@ final class AppModel {
             spotifyDJController?.stop()
             externalController?.stop(pauseDevice: true)
         }
+        tvSession?.isDJHere = { [weak spotifyDJController] in spotifyDJController?.isActive == true }
+        tvSession?.startDJHere = { [weak spotifyDJController] in
+            Task { await spotifyDJController?.start() }
+        }
+        tvSession?.authorizeDJ = { [spotifyAuth] in try await spotifyAuth.authorizeTelevision(challenge: $0) }
         // Desconexion SIEMPRE por el mismo camino (manual o auto invalid_grant/client):
         // DJ y sesion externa paran y el catalogo se invalida.
         spotifyAuth.onDisconnected = { [weak spotifyDJController, weak externalController, weak spotifyCatalogue] in

@@ -105,7 +105,7 @@ struct SpotifyView: View {
             Button {
                 Task { await playWebDJ() }
             } label: {
-                Label(app.spotifyDJ?.isActive == true ? "Detener DJ de aquí" : "DJ con voz aquí", systemImage: "mic.circle.fill")
+                Label(djTitle, systemImage: "mic.circle.fill")
             }
             Button {
                 Task { await playDJHere() }
@@ -122,7 +122,7 @@ struct SpotifyView: View {
         } header: {
             Text("DJ")
         } footer: {
-            Text(isLoading ? "Trabajando…" : "La sesión oficial del DJ de Spotify, sonando en el motor de mus o en el dispositivo elegido.")
+            Text(tv?.remote.message ?? (isLoading ? "Trabajando…" : "La sesión oficial del DJ de Spotify, sonando en el motor de mus o en el dispositivo elegido."))
         }
 
         Section {
@@ -238,7 +238,20 @@ struct SpotifyView: View {
         }
     }
 
+    /// Con una tele elegida, el DJ suena en ella, como todo lo demás.
+    private var tv: TVSession? { app.tv.flatMap { $0.isChosen ? $0 : nil } }
+
+    private var djTitle: String {
+        if let tv { return "DJ en \(tv.deviceName)" }
+        return app.spotifyDJ?.isActive == true ? "Detener DJ de aquí" : "DJ con voz aquí"
+    }
+
     private func playWebDJ() async {
+        if let tv {
+            message = nil
+            tv.startDJ()
+            return
+        }
         guard let dj = app.spotifyDJ else {
             message = "El DJ con voz aquí es solo en iPhone."
             return
@@ -584,10 +597,8 @@ struct SpotifyDJCard: View {
                         .font(.largeTitle)
                         .foregroundStyle(.orange)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(dj?.isActive == true ? "DJ sonando aquí" : "DJ de Spotify").font(.headline)
-                        Text(dj?.isActive == true
-                             ? "\(dj?.stateTitle ?? "") — \(dj?.stateArtist ?? "")"
-                             : "Con voz, aquí en mus")
+                        Text(djTitle).font(.headline)
+                        Text(djDetail)
                             .font(.subheadline).foregroundStyle(.secondary)
                     }
                     Spacer()
@@ -614,7 +625,7 @@ struct SpotifyDJCard: View {
                 Spacer()
             }
             .padding(.horizontal, 4)
-            if let note {
+            if let note = tv?.remote.message ?? note {
                 Text(note).font(.footnote).foregroundStyle(.secondary)
                     .padding(.horizontal, 4)
             }
@@ -627,7 +638,26 @@ struct SpotifyDJCard: View {
         }
     }
 
+    /// Con una tele elegida, el DJ suena en ella, como todo lo demás.
+    private var tv: TVSession? { app.tv.flatMap { $0.isChosen ? $0 : nil } }
+
+    private var djTitle: String {
+        if let tv { return tv.isDJ ? "DJ sonando en \(tv.deviceName)" : "DJ de Spotify" }
+        return dj?.isActive == true ? "DJ sonando aquí" : "DJ de Spotify"
+    }
+
+    private var djDetail: String {
+        if let tv { return tv.isDJ ? "\(tv.stateTitle) — \(tv.stateArtist)" : "Con voz, en \(tv.deviceName)" }
+        guard let dj, dj.isActive else { return "Con voz, aquí en mus" }
+        return "\(dj.stateTitle) — \(dj.stateArtist)"
+    }
+
     private func playMain() async {
+        if let tv {
+            note = nil
+            tv.startDJ()
+            return
+        }
         guard let dj else {
             await playLocal()
             return

@@ -16,6 +16,11 @@ final class TVSession: RemoteSession, ExternalQueue {
     private let player: Player
     /// Stops whatever else plays in the phone's name (Spotify's DJ, a Connect speaker).
     @ObservationIgnored var stopOthers: (() -> Void)?
+    /// Spotify's DJ plays on this phone, and putting it on here.
+    @ObservationIgnored var isDJHere: (() -> Bool)?
+    @ObservationIgnored var startDJHere: (() -> Void)?
+    /// Signs the TV in to Spotify: its challenge in, the code and Client ID out.
+    @ObservationIgnored var authorizeDJ: ((String) async throws -> (code: String, clientId: String))?
     /// A song of ours started on the TV, for the listening history.
     @ObservationIgnored var onSongStarted: ((Song) -> Void)?
 
@@ -34,6 +39,7 @@ final class TVSession: RemoteSession, ExternalQueue {
         remote.onConnected = { [weak self] in self?.connected() }
         remote.onChange = { [weak self] in self?.changed() }
         remote.onDisconnected = { [weak self] in self?.release() }
+        remote.onDJLogin = { [weak self] in self?.signInDJ($0) }
     }
 
     // MARK: - What it shows
@@ -81,6 +87,11 @@ final class TVSession: RemoteSession, ExternalQueue {
     /// The TV's music goes on here, at the same second.
     func bringHere() {
         guard let song = remote.song else { return leave() }
+        if remote.isDJ {
+            stop()
+            startDJHere?()
+            return
+        }
         let songs = [song] + remote.queue.map(\.song)
         let seconds = remote.position()
         let mode = remote.repeatMode
@@ -110,13 +121,14 @@ final class TVSession: RemoteSession, ExternalQueue {
         // Taken before anything stops: the queue here, for the TV to go on with.
         let carried = player.wantsToPlay ? player.current.map { [$0] + player.upcoming.map(\.song) } : nil
         let seconds = player.position()
+        let djWasOn = isDJHere?() ?? false
         stopOthers?()
         if player.wantsToPlay { player.pause(from: "the TV taking over") }
         isChosen = true
         UserDefaults.standard.set(remote.status.television, forKey: Self.lastKey)
         player.externalQueue = self
         player.externalCommandHandler = { [weak self] in self?.handle($0) ?? false }
-        if let carried { remote.play(carried, from: seconds) }
+        if let carried { remote.play(carried, from: seconds) } else if djWasOn { remote.startDJ() }
         changed()
     }
 
@@ -134,6 +146,29 @@ final class TVSession: RemoteSession, ExternalQueue {
         artworkImage = nil
         published = ""
         palette.reset()
+    }
+
+    // MARK: - Spotify's DJ
+
+    var isDJ: Bool { isActive && remote.isDJ }
+
+    func startDJ() {
+        player.onResume?()
+        remote.startDJ()
+    }
+
+    /// The first time, the TV has no Spotify: this phone signs it in, and the TV starts the DJ itself.
+    private func signInDJ(_ challenge: String) {
+        guard isChosen, let authorizeDJ else { return }
+        Task {
+            do {
+                let answer = try await authorizeDJ(challenge)
+                guard isChosen else { return }
+                remote.sendDJCode(answer.code, clientId: answer.clientId)
+            } catch {
+                remote.say(error.localizedDescription)
+            }
+        }
     }
 
     // MARK: - ExternalQueue

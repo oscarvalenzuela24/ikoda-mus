@@ -53,6 +53,8 @@ public final class TVRemote {
     public private(set) var queue: [QueueItem] = []
     public private(set) var isPlaying = false
     public private(set) var isLoading = false
+    /// Spotify's DJ is what plays there: it picks the songs, and its queue can't be changed.
+    public private(set) var isDJ = false
     public private(set) var isShuffled = false
     public private(set) var repeatMode: RepeatMode = .off
     /// 0 to 1; nil while the TV's volume can't be set.
@@ -63,6 +65,8 @@ public final class TVRemote {
     @ObservationIgnored public var onConnected: (() -> Void)?
     /// Something above changed.
     @ObservationIgnored public var onChange: (() -> Void)?
+    /// The TV needs a Spotify session for the DJ: its challenge.
+    @ObservationIgnored public var onDJLogin: ((String) -> Void)?
     /// The connection is over: asked for, or given up on.
     @ObservationIgnored public var onDisconnected: (() -> Void)?
 
@@ -384,6 +388,12 @@ public final class TVRemote {
         case .libraryChanges(let changes, let last):
             guard isAuthenticated else { return }
             librarySync?.received(changes, last: last)
+        case .djLogin(let challenge):
+            guard isAuthenticated, !challenge.isEmpty else { return }
+            onDJLogin?(challenge)
+        case .note(let text):
+            guard isAuthenticated, !text.isEmpty else { return }
+            message = text
         case .other: break
         }
     }
@@ -441,6 +451,7 @@ public final class TVRemote {
         queue = []
         isPlaying = false
         isLoading = false
+        isDJ = false
         volume = nil
         anchor = (0, Date())
     }
@@ -463,6 +474,7 @@ public final class TVRemote {
         if song != next { song = next }
         if isPlaying != state.playing { isPlaying = state.playing }
         if isLoading != state.loading { isLoading = state.loading }
+        if isDJ != state.dj { isDJ = state.dj }
         if isShuffled != state.shuffle { isShuffled = state.shuffle }
         let mode = RepeatMode(rawValue: state.repeatMode) ?? .off
         if repeatMode != mode { repeatMode = mode }
@@ -502,6 +514,17 @@ public final class TVRemote {
         send(on ? .play : .pause)
         onChange?()
     }
+
+    /// Spotify's DJ, on the TV with the TV's own session. Without one it answers with `onDJLogin`.
+    public func startDJ() {
+        message = nil
+        send(.dj)
+    }
+
+    public func sendDJCode(_ code: String, clientId: String) { send(.djCode(code, client: clientId)) }
+
+    /// Why the DJ couldn't start, where the page shows such things.
+    public func say(_ text: String?) { message = text }
 
     public func next() { send(.next) }
     public func previous() { send(.previous) }
