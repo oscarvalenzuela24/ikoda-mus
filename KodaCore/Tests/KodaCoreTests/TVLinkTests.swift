@@ -72,6 +72,61 @@ struct TVLinkTests {
         #expect(TVWire.window([local], startAt: 0, shuffled: false) == nil)
     }
 
+    // MARK: - The library on the TV
+
+    @MainActor @Test func whatChangedOnTheTVChangesHere() throws {
+        let line = #"{"t":"lib_ops","last":9,"ops":[{"n":4,"op":"like","on":true,"song":{"id":"dQw4w9WgXcQ","title":"T","artist":"A","album":"B","ms":213000,"art":"https://i.ytimg.com/x.jpg","artistId":"UCa","albumId":"MPREb"}},{"n":5,"op":"save","on":true,"item":{"type":"playlists","id":"VLPL1","title":"Lista","sub":"","art":""}},{"n":6,"op":"later","on":true},{"n":7,"op":"list","on":true,"id":"7C1B3E5A-0D0C-4E83-9B0E-0F6A2D5C1B11","name":"De la tele"},{"n":8,"op":"in","on":true,"id":"7C1B3E5A-0D0C-4E83-9B0E-0F6A2D5C1B11","song":{"id":"dQw4w9WgXcQ","title":"T"}}]}"#
+        guard case .libraryChanges(let changes, let last) = try TVWire.Incoming(line: Data(line.utf8)) else {
+            Issue.record("not changes")
+            return
+        }
+        #expect(last == 9)
+        #expect(changes.count == 4)
+        let library = Library(directory: nil)
+        // Told twice, as after a connection cut before the answer, they leave the same library.
+        for change in changes + changes { library.apply(change) }
+        #expect(library.liked.map(\.id) == ["dQw4w9WgXcQ"])
+        #expect(library.liked.first?.album?.id == "MPREb")
+        #expect(library.playlists.map(\.id) == ["PL1"])
+        #expect(library.userPlaylists.map(\.name) == ["De la tele"])
+        #expect(library.userPlaylists.first?.songs.count == 1)
+    }
+
+    @MainActor @Test func theWholeLibraryGoesInLinesTheTVCanRead() throws {
+        let library = Library(directory: nil)
+        library.createPlaylist(named: "Larga", songs: (0..<700).map(song))
+        library.createPlaylist(named: "Vacía")
+        library.setLiked(song(1), true)
+        library.toggleSave(PlaylistSummary(id: "PL1", title: "P"))
+        library.recordPlay(song(2))
+        let lines = TVLibrarySnapshot(library).lines(done: 3)
+        let parts = try lines.map { try #require(JSONSerialization.jsonObject(with: $0) as? [String: Any]) }
+        #expect(lines.allSatisfy { $0.count < 512 * 1024 && $0.filter { $0 == 0x0A }.count == 1 })
+        #expect(parts.allSatisfy { $0["t"] as? String == "library" })
+        #expect(parts.filter { $0["last"] as? Bool == true }.count == 1)
+        #expect(parts.last?["ack"] as? Int == 3)
+        let lists = parts.compactMap { ($0["lists"] as? [[String: Any]])?.first }
+        #expect(lists.filter { $0["name"] as? String == "Larga" }.compactMap { ($0["songs"] as? [Any])?.count } == [300, 300, 100])
+        #expect(lists.contains { $0["name"] as? String == "Vacía" })
+        #expect(parts.compactMap { ($0["playlists"] as? [[String: Any]])?.first?["id"] as? String } == ["VLPL1"])
+        #expect(parts.compactMap { ($0["heard"] as? [[String: Any]])?.first?["plays"] as? Int } == [1])
+    }
+
+    @MainActor @Test func aChangeHereReachesTheTV() async throws {
+        let library = Library(directory: nil)
+        var answers: [Int] = []
+        let sync = TVLibrarySync(library: library) { answers.append($0.count) }
+        library.setLiked(song(1), true)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(answers.isEmpty)
+        sync.received([], last: 0)
+        for _ in 0..<50 where answers.count < 1 { try await Task.sleep(for: .milliseconds(100)) }
+        #expect(answers == [2])
+        library.toggleSave(ArtistSummary(id: "UCa", name: "A"))
+        for _ in 0..<50 where answers.count < 2 { try await Task.sleep(for: .milliseconds(100)) }
+        #expect(answers == [2, 3])
+    }
+
     @MainActor private final class Elsewhere: ExternalQueue {
         var held: [Song] = []
         var startedAt: TimeInterval = 0

@@ -257,6 +257,7 @@ final class AppModel {
             }
         }
         player.onResume = { [weak videos] in videos?.pause() }
+        tvSession?.remote.library = library
         tvSession?.onSongStarted = { [library] song in
             if settings.savesListeningHistory { library.recordPlay(song) }
         }

@@ -78,6 +78,8 @@ public nonisolated enum TVWire {
         case error(String)
         case state(State)
         case queue([Track])
+        /// What was changed in the TV's library, oldest first, up to its change number `last`.
+        case libraryChanges([TVLibraryChange], last: Int)
         case other
 
         init(line: Data) throws {
@@ -91,6 +93,8 @@ public nonisolated enum TVWire {
                 var mac: Data?
                 var code: String?
                 var items: [Track]?
+                var ops: [TVLibraryChange.JSONFields]?
+                var last: Int?
             }
             let decoder = JSONDecoder()
             let head = try decoder.decode(Head.self, from: line)
@@ -101,6 +105,7 @@ public nonisolated enum TVWire {
             case "error": self = .error(head.code ?? "")
             case "state": self = .state(try decoder.decode(State.self, from: line))
             case "queue": self = .queue(head.items ?? [])
+            case "lib_ops": self = .libraryChanges((head.ops ?? []).compactMap(TVLibraryChange.init), last: head.last ?? 0)
             default: self = .other
             }
         }
@@ -152,10 +157,15 @@ public nonisolated enum TVWire {
             case .move(let i, let id, let to): o = ["a": "move", "i": i, "id": id, "to": to]
             }
             if o["t"] == nil { o["t"] = "cmd" }
-            var data = (try? JSONSerialization.data(withJSONObject: o, options: [.withoutEscapingSlashes])) ?? Data("{}".utf8)
-            data.append(0x0A)
-            return data
+            return TVWire.encoded(o)
         }
+    }
+
+    /// One message and its line end.
+    static func encoded(_ object: [String: Any]) -> Data {
+        var data = (try? JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes])) ?? Data("{}".utf8)
+        data.append(0x0A)
+        return data
     }
 
     /// The songs the TV can play (it finds them by their YouTube id), at most what one message

@@ -352,9 +352,9 @@ public final class Library {
     public func userPlaylist(_ id: UUID) -> UserPlaylist? { userPlaylists.first { $0.id == id } }
 
     @discardableResult
-    public func createPlaylist(named name: String, songs: [Song] = [], at date: Date = Date()) -> UserPlaylist {
+    public func createPlaylist(named name: String, songs: [Song] = [], at date: Date = Date(), id: UUID = UUID()) -> UserPlaylist {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let playlist = UserPlaylist(name: trimmed.isEmpty ? "New Playlist" : trimmed, songs: Self.unique(songs), created: date)
+        let playlist = UserPlaylist(id: id, name: trimmed.isEmpty ? "New Playlist" : trimmed, songs: Self.unique(songs), created: date)
         userPlaylists.insert(playlist, at: 0)
         save()
         return playlist

@@ -86,6 +86,19 @@ public final class TVRemote {
         var televisions: [Paired] = []
     }
 
+    /// The library the TV gets a copy of; its own changes are made here.
+    @ObservationIgnored public var library: Library? {
+        didSet {
+            librarySync = library.map { library in
+                TVLibrarySync(library: library) { [weak self] lines in
+                    guard let self, self.isAuthenticated else { return }
+                    for line in lines { self.connection?.send(content: line, completion: .idempotent) }
+                }
+            }
+        }
+    }
+    @ObservationIgnored private var librarySync: TVLibrarySync?
+
     private let name: String
     @ObservationIgnored private var config: Config
     @ObservationIgnored private var browser: NWBrowser?
@@ -368,6 +381,9 @@ public final class TVRemote {
             guard isAuthenticated else { return }
             setQueue(items.map(song(of:)))
             onChange?()
+        case .libraryChanges(let changes, let last):
+            guard isAuthenticated else { return }
+            librarySync?.received(changes, last: last)
         case .other: break
         }
     }
@@ -398,6 +414,7 @@ public final class TVRemote {
 
     private func close() {
         generation += 1
+        librarySync?.stop()
         timer?.cancel()
         retry?.cancel()
         connection?.stateUpdateHandler = nil
