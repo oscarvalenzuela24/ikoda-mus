@@ -110,10 +110,10 @@ struct PlayPauseButton: View {
     @State private var taps = 0
 
     var body: some View {
-        let ext = app.spotifyExternal?.isActive == true ? app.spotifyExternal : nil
+        let ext = app.remoteSession
         let dj = app.spotifyDJ?.isActive == true ? app.spotifyDJ : nil
         let playing = ext.map { !$0.isPaused } ?? dj.map { !$0.isPaused } ?? player.wantsToPlay
-        let buffering = ext == nil && dj == nil && player.isBuffering
+        let buffering = ext?.isLoading ?? (dj == nil && player.isBuffering)
         return Button {
             taps += 1
             player.togglePlayPause(from: "the play button")

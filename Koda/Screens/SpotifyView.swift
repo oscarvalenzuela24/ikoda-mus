@@ -884,7 +884,9 @@ struct SpotifyDevicesSheet: View {
                 }
                 Section {
                     Button {
-                        if let ext {
+                        if let tv = app.tv, tv.isChosen {
+                            tv.bringHere()
+                        } else if let ext {
                             ext.stop(pauseDevice: true)
                             player.resume()
                         } else if let dj = app.spotifyDJ, dj.isActive {
@@ -895,7 +897,7 @@ struct SpotifyDevicesSheet: View {
                     } label: {
                         deviceRow(icon: "iphone", title: "Este iPhone (mus)",
                                   subtitle: player.current.map { "\($0.title) — \($0.artistLine)" } ?? "Nada sonando en mus",
-                                  badge: player.wantsToPlay && ext == nil && app.spotifyDJ?.isActive != true ? "SONANDO" : nil)
+                                  badge: player.wantsToPlay && app.remoteSession == nil && app.spotifyDJ?.isActive != true ? "SONANDO" : nil)
                     }
                     .buttonStyle(.plain)
                     if let dj = app.spotifyDJ, dj.isActive {
@@ -937,6 +939,14 @@ struct SpotifyDevicesSheet: View {
                     Text("Escuchar en")
                 }
 
+                if let tv = app.tv {
+                    Section {
+                        TVRows(session: tv) { dismiss() }
+                    } header: {
+                        Text("Tele")
+                    }
+                }
+
                 if ext == nil, let spot = spotifyNow {
                     Section {
                         HStack(spacing: 12) {
@@ -953,6 +963,7 @@ struct SpotifyDevicesSheet: View {
                     }
                 }
 
+                if app.spotifyAuth.isConnected {
                 Section {
                     if devices.isEmpty {
                         if isLoadingDevices {
@@ -977,12 +988,14 @@ struct SpotifyDevicesSheet: View {
                 } header: {
                     Text("Dispositivos Spotify (Alexa / Connect)")
                 }
+                }
 
-                if player.current != nil && localTrackId == nil {
+                if app.spotifyAuth.isConnected, player.current != nil && localTrackId == nil {
                     Text("Esta canción no es de Spotify: tocar un dispositivo mueve la sesión de Spotify alli (sigue lo que sonaba en Spotify).")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
+            .tvPairing(app.tv) { dismiss() }
             .navigationTitle("Escuchar en")
             .task { await load() }
             .refreshable { await load() }
@@ -1007,6 +1020,7 @@ struct SpotifyDevicesSheet: View {
     }
 
     private func load() async {
+        guard app.spotifyAuth.isConnected else { return }
         do {
             // El dispositivo SDK del DJ no es fila: ya tiene la suya arriba
             // ("Este iPhone (DJ...)"); tocarlo aquí transferia y el pause async

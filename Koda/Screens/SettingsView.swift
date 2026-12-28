@@ -139,6 +139,18 @@ struct SettingsView: View {
                     Text("The colours of the playing song's cover drift behind Now Playing. Turned off, they hold still. They always hold still with Reduce Motion on.\n\nAnimated Art (Apple Music loops) is Wi-Fi Only by default in this edition: on the Lock Screen Apple's own extended art comes first when an album has it, and Smart Crop fills the rest. In the app the album cover stays still unless Animated Art is on. Cover Tilt (above) leans the album while you press and hold it in vertical.")
                 }
 
+                if app.tv != nil {
+                    Section {
+                        NavigationLink {
+                            TVView()
+                        } label: {
+                            SettingLabel("Tele", systemImage: "tv", tint: .blue)
+                        }
+                    } footer: {
+                        Text("Pon música en mus de tu Fire TV y contrólala desde este iPhone.")
+                    }
+                }
+
                 Section {
                     NavigationLink {
                         DeviceLinkView()

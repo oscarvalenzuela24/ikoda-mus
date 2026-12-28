@@ -38,6 +38,14 @@ final class AppModel {
     let spotifyDJ: SpotifyWebDJController?
     /// Sesion de Spotify sonando fuera (Alexa/app), reflejada en el reproductor.
     let spotifyExternal: SpotifyExternalSessionController?
+    /// mus en la tele como salida de la musica (solo iPhone).
+    let tv: TVSession?
+    /// Lo que suena en otro aparato y se maneja desde aqui: la tele o un altavoz de Spotify.
+    var remoteSession: (any RemoteSession)? {
+        if let tv, tv.isActive { return tv }
+        if let spotifyExternal, spotifyExternal.isActive { return spotifyExternal }
+        return nil
+    }
     let lastFM: LastFM
     /// Album and playlist track lists kept for listening with no connection (OfflinePages.swift).
     let offlinePages: OfflinePages
@@ -166,6 +174,18 @@ final class AppModel {
         self.spotifyExternal = externalController
         externalController?.webDJ = spotifyDJController
         spotifyDJController?.externalSession = externalController
+        #if os(iOS)
+        let tvSession: TVSession? = TVSession(player: player, name: UIDevice.current.name)
+        #else
+        let tvSession: TVSession? = nil
+        #endif
+        self.tv = tvSession
+        externalController?.tv = tvSession
+        spotifyDJController?.tv = tvSession
+        tvSession?.stopOthers = { [weak spotifyDJController, weak externalController] in
+            spotifyDJController?.stop()
+            externalController?.stop(pauseDevice: true)
+        }
         // Desconexion SIEMPRE por el mismo camino (manual o auto invalid_grant/client):
         // DJ y sesion externa paran y el catalogo se invalida.
         spotifyAuth.onDisconnected = { [weak spotifyDJController, weak externalController, weak spotifyCatalogue] in
@@ -180,7 +200,11 @@ final class AppModel {
         library = Library(directory: roster.folder(for: roster.activeID))
         home = HomeModel(profile: roster.activeID)
         sleepTimer = SleepTimer(player: player)
-        sleepTimer.external = externalController
+        sleepTimer.remote = { [weak tvSession, weak externalController] in
+            if let tvSession, tvSession.isActive { return tvSession }
+            if let externalController, externalController.isActive { return externalController }
+            return nil
+        }
         sleepTimer.dj = spotifyDJController
         let settings = settings
         // Songs can be gigabytes; they come back from YouTube, so they stay out of iCloud backups.
@@ -233,6 +257,9 @@ final class AppModel {
             }
         }
         player.onResume = { [weak videos] in videos?.pause() }
+        tvSession?.onSongStarted = { [library] song in
+            if settings.savesListeningHistory { library.recordPlay(song) }
+        }
         offlineDJ.restoreTransitions(player)
         #if os(iOS)
         let deviceName = UIDevice.current.name
@@ -250,9 +277,10 @@ final class AppModel {
             videos.pause()
             if settings.savesListeningHistory { library.recordPlay(song) }
         }
-        videos.onWatch = { [library, weak spotifyDJController, weak externalController] video in
+        videos.onWatch = { [library, weak spotifyDJController, weak externalController, weak tvSession] video in
             spotifyDJController?.stop()
             externalController?.stop(pauseDevice: true)
+            tvSession?.stop()
             if settings.savesListeningHistory { library.recordWatch(video) }
         }
         videos.resumePosition = { [library] id in library.videoProgress[id]?.resumeAt }
@@ -502,7 +530,7 @@ final class AppModel {
 
     /// Una sesion externa refleja: el reproductor abre aunque no haya cola local.
     /// El DJ web (sin cancion de Koda) tambien abre el reproductor en modo musica.
-    var nowPlayingExternalActive: Bool { spotifyExternal?.isActive == true || spotifyDJ?.isActive == true }
+    var nowPlayingExternalActive: Bool { remoteSession != nil || spotifyDJ?.isActive == true }
 
     func showNowPlaying(_ panel: NowPlayingView.Panel) {
         guard player.current != nil || nowPlayingExternalActive else { return }

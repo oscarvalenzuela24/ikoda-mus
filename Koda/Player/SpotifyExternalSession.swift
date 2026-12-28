@@ -51,6 +51,8 @@ final class SpotifyExternalSessionController {
 
     /// Referencia debil al DJ web para la exclusion mutua (la pone AppModel).
     weak var webDJ: SpotifyWebDJController?
+    /// mus en la tele: tambien cede cuando esto empieza.
+    weak var tv: TVSession?
 
     private var pollTask: Task<Void, Never>?
     private var volumeTask: Task<Void, Never>?
@@ -87,6 +89,7 @@ final class SpotifyExternalSessionController {
     /// Empieza a reflejar la sesión de `deviceId` (ya sonando o recien enviada).
     func begin(deviceId: String, name: String = "") {
         webDJ?.stop()
+        tv?.stop()
         sessionGeneration += 1
         resetSessionState()
         self.deviceId = deviceId
@@ -172,14 +175,14 @@ final class SpotifyExternalSessionController {
     /// Nunca sobre una canción local sonando, ni sobre el DJ web, ni su propio device.
     func refreshFromSystem() async {
         guard !isActive, !adoptionInFlight, webDJ?.isActive != true, webDJ?.isStarting != true,
-              auth.isConnected, !player.wantsToPlay else { return }
+              auth.isConnected, !player.wantsToPlay, tv?.isChosen != true else { return }
         adoptionInFlight = true
         defer { adoptionInFlight = false }
         guard let state = try? await api.currentlyPlaying(), state.isPlaying,
               !state.deviceId.isEmpty, state.deviceName != "mus DJ" && state.deviceName != "Koda DJ" else { return }
         // Revalidar tras la red: durante la espera pudo arrancar el DJ web o una canción local.
         guard !isActive, webDJ?.isActive != true, webDJ?.isStarting != true,
-              auth.isConnected, !player.wantsToPlay else { return }
+              auth.isConnected, !player.wantsToPlay, tv?.isChosen != true else { return }
         begin(deviceId: state.deviceId, name: state.deviceName)
         apply(state)
     }
@@ -553,9 +556,9 @@ final class SpotifyExternalSessionController {
     }
 }
 
-/// Barra del accesorio inferior cuando suena fuera (sin canción local activa).
+/// Barra del accesorio inferior cuando suena en otro aparato (la tele, Alexa, Spotify).
 struct SpotifyExternalMiniBar: View {
-    let controller: SpotifyExternalSessionController
+    let controller: any RemoteSession
     @Environment(\.tabViewBottomAccessoryPlacement) private var placement
 
     private var isInline: Bool { placement == .inline }
@@ -564,7 +567,7 @@ struct SpotifyExternalMiniBar: View {
         HStack(spacing: 10) {
             ArtworkView(artwork: controller.artwork, size: isInline ? 28 : 44, cornerRadius: isInline ? 8 : 6)
             VStack(alignment: .leading, spacing: 1) {
-                Text(controller.stateTitle.isEmpty ? "Spotify" : controller.stateTitle)
+                Text(controller.stateTitle.isEmpty ? controller.deviceName : controller.stateTitle)
                     .font(.subheadline.weight(.semibold)).lineLimit(1)
                 if !isInline {
                     Text(controller.deviceName.isEmpty ? controller.stateArtist : "\(controller.stateArtist) · \(controller.deviceName)")

@@ -53,6 +53,7 @@ struct KodaApp: App {
                 model.accountsBecameActive()
                 // A socket left in the background is usually dead.
                 model.deviceLink.resume()
+                model.tv?.pickUp()
                 // Si Spotify ya suena fuera (Alexa/app), se refleja en el reproductor.
                 Task { await model.refreshExternalOnForeground() }
             }

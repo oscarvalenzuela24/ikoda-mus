@@ -51,6 +51,8 @@ final class OfflineDJSession {
         guard held.count > 1 else { return }
         app.spotifyDJ?.stop()
         app.spotifyExternal?.stop(pauseDevice: true)
+        // Mixed here, from songs held here: it can't be the TV's.
+        app.tv?.stop()
         setMood = mood
         let drawn = draw(held, app: app)
         state = .preparing(done: 0, total: drawn.count)

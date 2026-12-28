@@ -21,6 +21,12 @@
 			</array>
 		</dict>
 	</array>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_mustv._tcp</string>
+	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>mus busca tu Fire TV en la Wi-Fi de casa para poner música en ella y controlarla.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Koda listens only while you search by voice.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>

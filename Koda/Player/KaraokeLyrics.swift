@@ -13,7 +13,7 @@ import os
 struct SyncedLyrics: View {
     let lines: [LyricLine]
     /// Sesion externa (Spotify fuera): su reloj manda sobre el Player local.
-    var external: SpotifyExternalSessionController? = nil
+    var external: (any RemoteSession)? = nil
     /// Reloj del DJ web de Spotify (excluyente con la externa).
     var dj: SpotifyWebDJController? = nil
     /// Cancion portadora para compartir en externo (nil = la local de siempre).
@@ -362,7 +362,7 @@ struct LyricRow: View {
     let style: LyricsStyle
     let player: Player
     /// Reloj externo en su lugar cuando hay sesion fuera (valor pasado, sin entorno).
-    var external: SpotifyExternalSessionController? = nil
+    var external: (any RemoteSession)? = nil
     /// Reloj del DJ web de Spotify (excluyente con la externa).
     var dj: SpotifyWebDJController? = nil
     /// A translation or pronunciation shown under the line.
@@ -456,7 +456,7 @@ private struct KaraokeLine: View {
     let alignment: HorizontalAlignment
     let style: LyricsStyle
     let player: Player
-    var external: SpotifyExternalSessionController? = nil
+    var external: (any RemoteSession)? = nil
     /// Reloj del DJ web de Spotify (excluyente con la externa).
     var dj: SpotifyWebDJController? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion

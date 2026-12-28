@@ -35,9 +35,9 @@ struct NowPlayingView: View {
     /// cover column of the wide one, beside lyrics or Up Next too.
     private var showsMotionArt: Bool { hasTallArt && (isWide || panel == .artwork) && !remoteActive }
 
-    /// Cuando Spotify suena fuera (Alexa/app), el reproductor lo refleja a el.
-    private var external: SpotifyExternalSessionController? { app.spotifyExternal }
-    private var extActive: Bool { external?.isActive == true }
+    /// Cuando suena en otro aparato (la tele, Alexa, la app de Spotify), el reproductor lo refleja a el.
+    private var external: (any RemoteSession)? { app.remoteSession }
+    private var extActive: Bool { external != nil }
     /// DJ web de Spotify sonando aqui: misma familia que la externa (manda sobre
     /// la cancion local residual), pero con su propio controlador de transporte.
     private var dj: SpotifyWebDJController? { app.spotifyDJ?.isActive == true ? app.spotifyDJ : nil }
@@ -226,7 +226,7 @@ struct NowPlayingView: View {
                 .buttonStyle(TransportButtonStyle(diameter: 44))
                 .accessibilityLabel("Stop DJ")
             } else if extActive, let ext = external {
-                Button { ext.stop() } label: {
+                Button { ext.leave() } label: {
                     Image(systemName: "speaker.slash")
                         .font(.scaled(.title3).weight(.semibold))
                         .frame(width: 44, height: 44)
@@ -251,6 +251,7 @@ struct NowPlayingView: View {
                 .accessibilityLabel("More")
             } else if extActive {
                 Menu {
+                    if let song = external?.librarySong { SongMenuItems(song: song) }
                     Section {
                         SleepTimerMenu()
                     }
@@ -378,7 +379,9 @@ struct NowPlayingView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 if let song = player.current, !remoteActive {
                     LikeButton(song: song)
-                } else if extActive, let ext = external {
+                } else if let song = external?.librarySong {
+                    LikeButton(song: song)
+                } else if let ext = app.spotifyExternal, ext.isActive {
                     SpotifyLikeButton(trackId: ext.trackId, isLiked: ext.currentTrackLiked ?? false,
                                       isKnown: ext.currentTrackLiked != nil) {
                         ext.setLikedFromUI(!(ext.currentTrackLiked ?? false))
@@ -413,8 +416,8 @@ struct NowPlayingView: View {
         HStack(spacing: 0) {
             panelButton(.lyrics, systemImage: "quote.bubble", activeImage: "quote.bubble.fill", label: "Lyrics")
                 .frame(maxWidth: .infinity)
-            if app.spotifyAuth.isConnected {
-                // "Escuchar en" (mus): dispositivos Spotify/Alexa desde el
+            if app.spotifyAuth.isConnected || app.tv != nil {
+                // "Escuchar en" (mus): la tele y los dispositivos Spotify/Alexa desde el
                 // reproductor; la salida AirPlay del sistema vive en la hoja.
                 Button {
                     showsSpotifyDevices = true
@@ -563,14 +566,14 @@ struct TransportControls: View {
                     rewinds += 1
                     if let dj = app.spotifyDJ, dj.isActive {
                         dj.seek(toSeconds: dj.position() - interval.seconds)
-                    } else if let ext = app.spotifyExternal, ext.isActive {
+                    } else if let ext = app.remoteSession {
                         ext.seek(toSeconds: ext.position() - interval.seconds)
                     } else {
                         player.skip(by: -interval.seconds)
                     }
                 }
                 .frame(maxWidth: .infinity)
-                .disabled(app.spotifyExternal?.isActive != true && app.spotifyDJ?.isActive != true && player.phase != .ready)
+                .disabled(app.remoteSession == nil && app.spotifyDJ?.isActive != true && player.phase != .ready)
             }
             skipButton("backward.fill", label: "Previous", taps: backs) {
                 backs += 1
@@ -589,18 +592,18 @@ struct TransportControls: View {
                     advances += 1
                     if let dj = app.spotifyDJ, dj.isActive {
                         dj.seek(toSeconds: dj.position() + interval.seconds)
-                    } else if let ext = app.spotifyExternal, ext.isActive {
+                    } else if let ext = app.remoteSession {
                         ext.seek(toSeconds: ext.position() + interval.seconds)
                     } else {
                         player.skip(by: interval.seconds)
                     }
                 }
                 .frame(maxWidth: .infinity)
-                .disabled(app.spotifyExternal?.isActive != true && app.spotifyDJ?.isActive != true && player.phase != .ready)
+                .disabled(app.remoteSession == nil && app.spotifyDJ?.isActive != true && player.phase != .ready)
             }
         }
         .sensoryFeedback(.impact(weight: .light), trigger: backs + forwards + rewinds + advances)
-        .disabled(player.current == nil && app.spotifyExternal?.isActive != true && app.spotifyDJ?.isActive != true)
+        .disabled(player.current == nil && app.remoteSession == nil && app.spotifyDJ?.isActive != true)
     }
 
     /// Only the pressed button answers: its own symbol bounces.

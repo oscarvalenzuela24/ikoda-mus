@@ -50,6 +50,8 @@ final class SpotifyWebDJController {
     /// Referencia debil a la sesión externa REST (la pone AppModel): al
     /// arrancar aquí, aquella se detiene primero (una sola duena del Lock).
     weak var externalSession: SpotifyExternalSessionController?
+    /// mus en la tele: cede como la externa.
+    weak var tv: TVSession?
 
     /// Generacion del arranque: parar invalida lo que este en vuelo.
     private var startGeneration = 0
@@ -185,6 +187,7 @@ final class SpotifyWebDJController {
             await activate()
             guard startGeneration == generation else { return }
             externalSession?.stop(pauseDevice: true)
+            tv?.stop()
             player.externalSessionOwnsNowPlaying = true
             player.externalCommandHandler = { [weak self] command in
                 self?.handle(command) ?? false

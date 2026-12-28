@@ -32,6 +32,17 @@ public enum ExternalPlaybackCommand: Sendable {
     case seek(TimeInterval), shuffle(Bool), repeatMode(RepeatMode)
 }
 
+/// Another device chosen as where music plays (mus on the TV): songs started or queued anywhere
+/// in the app go to its queue instead of this one.
+@MainActor
+public protocol ExternalQueue: AnyObject {
+    /// The song it plays and the ones after it, for work that goes on only while a queue is still its own.
+    var songIDs: [String] { get }
+    func play(_ songs: [Song], startAt index: Int, from seconds: TimeInterval, shuffled: Bool)
+    func playNext(_ songs: [Song])
+    func add(_ songs: [Song])
+}
+
 /// One publication of animated Lock Screen artwork (§82.31): the complete key set to
 /// register (replacement, never a patch), plus whether Apple's art is still pending
 /// because its lookup was transient — Player then re-asks a few times during the same
@@ -375,6 +386,11 @@ public final class Player {
         externalCommandHandler?(command) ?? false
     }
 
+    /// Where songs go while another device is the one playing; nil plays them here.
+    @ObservationIgnored public weak var externalQueue: (any ExternalQueue)?
+    /// The playing song and what follows, wherever they play.
+    public var activeSongIDs: [String] { externalQueue?.songIDs ?? ([current?.id].compactMap { $0 } + upcoming.map(\.song.id)) }
+
     /// Loads artwork for the lock screen; set by the app, which owns image decoding.
     public var artworkLoader: (@MainActor (URL) async -> MPMediaItemArtwork?)?
     /// The song's animated covers for the Lock Screen, keyed by Now Playing property
@@ -518,6 +534,7 @@ public final class Player {
     /// Replace the queue and play from `index`.
     public func play(_ songs: [Song], startAt index: Int = 0, shuffled: Bool = false) {
         guard !songs.isEmpty else { return }
+        if let externalQueue { return externalQueue.play(songs, startAt: index, from: 0, shuffled: shuffled) }
         queue.replace(with: songs, startAt: index, shuffled: shuffled)
         queueReserved = false
         retried = []
@@ -529,6 +546,7 @@ public final class Player {
     /// Play `songs` with the first one from `seconds` in: carrying on from another device.
     public func play(_ songs: [Song], from seconds: TimeInterval) {
         guard !songs.isEmpty else { return }
+        if let externalQueue { return externalQueue.play(songs, startAt: 0, from: seconds, shuffled: false) }
         queue.replace(with: songs, startAt: 0, shuffled: false)
         queueReserved = false
         retried = []
@@ -540,6 +558,15 @@ public final class Player {
     /// Play `song` and follow it with its radio.
     public func startRadio(from song: Song) {
         play([song])
+        if let externalQueue {
+            Task {
+                guard let radio = try? await music.radio(for: song.id) else { return }
+                // Something else was played there, or the music moved back here, while the radio came.
+                guard self.externalQueue === externalQueue, externalQueue.songIDs == [song.id] else { return }
+                externalQueue.add(radio.songs.filter { $0.id != song.id && isUnwanted?($0) != true })
+            }
+            return
+        }
         let seed = queue.current?.id
         Task {
             guard let radio = try? await music.radio(for: song.id) else { return }
@@ -664,6 +691,7 @@ public final class Player {
     }
 
     public func playNext(_ songs: [Song]) {
+        if let externalQueue { return externalQueue.playNext(songs) }
         let wasEmpty = queue.isEmpty
         queue.playNext(songs)
         if wasEmpty {
@@ -675,6 +703,7 @@ public final class Player {
     }
 
     public func addToQueue(_ songs: [Song]) {
+        if let externalQueue { return externalQueue.add(songs) }
         let wasEmpty = queue.isEmpty
         queue.append(songs)
         if wasEmpty {

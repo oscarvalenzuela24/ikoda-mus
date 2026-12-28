@@ -19,7 +19,7 @@ struct Scrubber: View {
         // Four times a second is enough for a song's progress; through an AutoMix transition the
         // outgoing song's bar fades smoothly, so the timeline runs at frame rate then.
         TimelineView(.animation(minimumInterval: player.mixing == nil ? 0.25 : 1.0 / 30)) { context in
-            let ext = app.spotifyExternal?.isActive == true ? app.spotifyExternal : nil
+            let ext = app.remoteSession
             let dj = app.spotifyDJ?.isActive == true ? app.spotifyDJ : nil
             let remoteDuration = ext?.durationSec ?? dj?.durationSec ?? 0
             let duration = max(ext != nil || dj != nil ? remoteDuration : player.duration, 1)
@@ -47,7 +47,7 @@ struct Scrubber: View {
                             .frame(width: max(0, width * fraction))
                     }
                     // Light runs along the bar while the song loads or the network catches up.
-                    .shimmer(ext == nil && dj == nil && player.isBuffering)
+                    .shimmer(ext?.isLoading ?? (dj == nil && player.isBuffering))
                     .clipShape(.capsule)
                     .frame(height: dragFraction == nil ? 6 : 12)
                     .frame(maxHeight: .infinity)
@@ -63,7 +63,7 @@ struct Scrubber: View {
                             }
                             .onEnded { _ in
                                 if let dragFraction, let dragStart, Platform.isMac || abs(dragFraction - dragStart) * width >= 1 {
-                                    let liveExt = app.spotifyExternal?.isActive == true ? app.spotifyExternal : nil
+                                    let liveExt = app.remoteSession
                                     let liveDj = app.spotifyDJ?.isActive == true ? app.spotifyDJ : nil
                                     let liveDuration = max(liveDj.map { $0.durationSec > 0 ? $0.durationSec : player.duration } ?? liveExt.map { $0.durationSec > 0 ? $0.durationSec : player.duration } ?? player.duration, 1)
                                     if let liveDj {
@@ -114,7 +114,7 @@ struct Scrubber: View {
             }
         }
         .sensoryFeedback(.selection, trigger: dragFraction == nil)
-        .disabled((app.spotifyExternal?.isActive != true && app.spotifyDJ?.isActive != true && player.phase != .ready) || (app.spotifyExternal?.isActive == true && (app.spotifyExternal?.durationSec ?? 0) == 0) || (app.spotifyDJ?.isActive == true && (app.spotifyDJ?.durationSec ?? 0) == 0))
+        .disabled((app.remoteSession == nil && app.spotifyDJ?.isActive != true && player.phase != .ready) || (app.remoteSession != nil && (app.remoteSession?.durationSec ?? 0) == 0) || (app.spotifyDJ?.isActive == true && (app.spotifyDJ?.durationSec ?? 0) == 0))
     }
 
     private func format(_ seconds: TimeInterval) -> String {
@@ -177,25 +177,25 @@ struct VolumeSlider: View {
         .foregroundStyle(.white.opacity(0.6))
         #if os(iOS)
         .background {
-            if !Platform.isMac && app.spotifyExternal?.isActive != true { HiddenSystemVolumeView(volume: volume).frame(width: 1, height: 1) }
+            if !Platform.isMac && app.remoteSession == nil { HiddenSystemVolumeView(volume: volume).frame(width: 1, height: 1) }
         }
         #endif
         .accessibilityElement()
         .accessibilityLabel("Volume")
-        .accessibilityValue(app.spotifyExternal?.isActive == true && app.spotifyExternal?.volumePercent == nil
+        .accessibilityValue(app.remoteSession != nil && app.remoteSession?.volumePercent == nil
                             ? Text("Unknown")
                             : Text(Double(level), format: .percent.precision(.fractionLength(0))))
         .accessibilityAdjustableAction { direction in
             setLevel(level + (direction == .increment ? 0.0625 : -0.0625))
         }
         // Sin volumen conocido del aparato (a veces Alexa no lo reporta): atenuado y quieto.
-        .disabled(app.spotifyExternal?.isActive == true && app.spotifyExternal?.volumePercent == nil)
-        .opacity(app.spotifyExternal?.isActive == true && app.spotifyExternal?.volumePercent == nil ? 0.4 : 1)
+        .disabled(app.remoteSession != nil && app.remoteSession?.volumePercent == nil)
+        .opacity(app.remoteSession != nil && app.remoteSession?.volumePercent == nil ? 0.4 : 1)
     }
 
     /// The phone's media volume; on the Mac, where no app can set the system's, Koda's own.
     private var level: Float {
-        if let ext = app.spotifyExternal, ext.isActive {
+        if let ext = app.remoteSession {
             return Float(ext.volumePercent ?? 0) / 100
         }
         #if os(iOS)
@@ -207,7 +207,7 @@ struct VolumeSlider: View {
 
     private func setLevel(_ value: Float) {
         let clamped = min(1, max(0, value))
-        if let ext = app.spotifyExternal, ext.isActive {
+        if let ext = app.remoteSession {
             ext.setVolume(Int((clamped * 100).rounded()))
             return
         }

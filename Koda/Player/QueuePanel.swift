@@ -29,7 +29,9 @@ struct QueuePanel: View {
 
     var body: some View {
         Group {
-            if let ext = model.spotifyExternal, ext.isActive {
+            if let tv = model.tv, tv.isActive {
+                tvQueue(tv)
+            } else if let ext = model.spotifyExternal, ext.isActive {
                 externalQueue(ext)
             } else if let dj = model.spotifyDJ, dj.isActive {
                 // Con el DJ sonando manda Spotify, no la cola local residual:
@@ -44,6 +46,64 @@ struct QueuePanel: View {
             try? await Task.sleep(for: .seconds(6))
             guard !Task.isCancelled else { return }
             undo = nil
+        }
+    }
+
+    /// The TV's queue, edited as this phone's own: a tap jumps, a long press drags, swipes remove
+    /// or play next.
+    private func tvQueue(_ tv: TVSession) -> some View {
+        let remote = tv.remote
+        return VStack(spacing: 12) {
+            HStack(spacing: 8) {
+                toggle("Shuffle", systemImage: "shuffle", isOn: remote.isShuffled) { remote.setShuffle(!remote.isShuffled) }
+                toggle(remote.repeatMode == .one ? "Repeat One" : "Repeat",
+                       systemImage: remote.repeatMode == .one ? "repeat.1" : "repeat",
+                       isOn: remote.repeatMode != .off) { remote.setRepeat(remote.repeatMode.next) }
+            }
+            HStack {
+                Text(remote.queue.isEmpty ? "Nothing Up Next" : "Up Next")
+                    .font(.scaled(.headline))
+                    .foregroundStyle(Color.primary)
+                Spacer()
+                if !remote.queue.isEmpty {
+                    Button("Clear") { withAnimation { remote.clearQueue() } }
+                        .font(.scaled(.subheadline))
+                        .foregroundStyle(Color.secondary)
+                }
+            }
+            List {
+                if remote.queue.isEmpty {
+                    Text("Nothing playing next. Songs you play will appear here.")
+                        .foregroundStyle(Color.secondary)
+                        .listRowBackground(Color.clear)
+                }
+                ForEach(remote.queue) { item in
+                    QueueRow(song: item.song)
+                        .contentShape(.rect)
+                        .onTapGesture { remote.jump(to: item) }
+                        .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparatorTint(Color.primary.opacity(0.15))
+                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                            Button("Remove", systemImage: "minus.circle", role: .destructive) { withAnimation { remote.remove(item) } }
+                        }
+                        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                            Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") { withAnimation { remote.move(item, to: 0) } }
+                                .tint(.indigo)
+                        }
+                        .accessibilityAction(named: "Play") { remote.jump(to: item) }
+                }
+                .onMove { source, destination in
+                    guard let first = source.first, remote.queue.indices.contains(first) else { return }
+                    remote.move(remote.queue[first], to: destination)
+                }
+            }
+            .listStyle(.plain)
+            .scrollEdgeEffectStyle(.soft, for: .all)
+            .scrollContentBackground(.hidden)
+            .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.04),
+                                         .init(color: .black, location: 0.94), .init(color: .clear, location: 1)],
+                                 startPoint: .top, endPoint: .bottom))
         }
     }
 

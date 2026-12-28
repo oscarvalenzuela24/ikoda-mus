@@ -11,8 +11,8 @@ struct LyricsPanel: View {
     @State private var state: LoadState<Lyrics?> = .loading
     @State private var reloadTick = 0
 
-    private var external: SpotifyExternalSessionController? {
-        app.spotifyExternal?.isActive == true ? app.spotifyExternal : nil
+    private var external: (any RemoteSession)? {
+        app.remoteSession
     }
 
     /// DJ web de Spotify: su cancion tambien lleva letra portadora (nunca llega
@@ -24,10 +24,7 @@ struct LyricsPanel: View {
     /// La cancion efectiva: la externa (portadora) o la local.
     private var effectiveSong: Song? {
         if let ext = external {
-            guard !ext.trackId.isEmpty else { return nil }
-            return Song(id: "spotify:\(ext.trackId)", title: ext.stateTitle, artistLine: ext.stateArtist,
-                        artists: [], album: ext.albumTitle.map { AlbumRef(id: "", title: $0) },
-                        duration: ext.durationSec > 0 ? ext.durationSec : nil, artwork: ext.artwork)
+            return ext.lyricsSong
         }
         if let dj {
             guard !dj.trackId.isEmpty else { return nil }

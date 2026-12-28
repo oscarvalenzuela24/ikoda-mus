@@ -331,20 +331,20 @@ public final class SpotifyPlayback {
             while index < rest.count {
                 // Ritmo de bateria: no resolver todo de golpe. Se continua
                 // cuando quedan pocas en espera (minutos de margen, sin huecos).
-                while index > 0, player.upcoming.count > 3, self.playGeneration == generation, !player.externalSessionOwnsNowPlaying {
+                while index > 0, player.activeSongIDs.count > 4, self.playGeneration == generation, player.externalQueue != nil || !player.externalSessionOwnsNowPlaying {
                     // Si la cola ya no es la nuestra, no seguir esperando ni resolviendo.
-                    let idsNow = Set(([player.current?.id].compactMap { $0 }) + player.upcoming.map(\.song.id))
+                    let idsNow = Set(player.activeSongIDs)
                     guard !idsNow.isDisjoint(with: expected) else { return }
                     try? await Task.sleep(for: .seconds(2))
                 }
                 guard self.playGeneration == generation,
-                      !Set(([player.current?.id].compactMap { $0 }) + player.upcoming.map(\.song.id)).isDisjoint(with: expected) else { return }
+                      !Set(player.activeSongIDs).isDisjoint(with: expected) else { return }
                 let chunk = Array(rest[index..<min(index + 8, rest.count)])
                 let songs = await self.resolveQueue(chunk, shouldContinue: { [weak self] in
-                    self?.playGeneration == generation && !player.externalSessionOwnsNowPlaying
+                    self?.playGeneration == generation && (player.externalQueue != nil || !player.externalSessionOwnsNowPlaying)
                 })
                 guard self.playGeneration == generation,
-                      !Set(([player.current?.id].compactMap { $0 }) + player.upcoming.map(\.song.id)).isDisjoint(with: expected) else { return }
+                      !Set(player.activeSongIDs).isDisjoint(with: expected) else { return }
                 if !songs.isEmpty {
                     player.addToQueue(songs)
                     expected.formUnion(songs.map(\.id))

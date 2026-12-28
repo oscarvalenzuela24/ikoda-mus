@@ -14,7 +14,8 @@ final class SleepTimer {
     private(set) var mode: Mode = .off
     private let player: Player
     /// Sesion externa (la pone AppModel): al expirar se pausa el aparato, no lo local.
-    weak var external: SpotifyExternalSessionController?
+    @ObservationIgnored var remote: () -> (any RemoteSession)? = { nil }
+    private var external: (any RemoteSession)? { remote() }
     /// DJ web de Spotify (la pone AppModel): al expirar se pausa el DJ, no lo local.
     weak var dj: SpotifyWebDJController?
     private var task: Task<Void, Never>?

@@ -30,7 +30,7 @@ struct RootView: View {
     /// El tinte sigue al album que suena: el externo (Alexa/app) manda sobre el local.
     private var tintColor: Color {
         if model.settings.mode != .music { return .accentColor }
-        if let ext = model.spotifyExternal, ext.isActive {
+        if let ext = model.remoteSession {
             return ext.palette.palette.accent.readable(in: colorScheme)
         }
         if let dj = model.spotifyDJ, dj.isActive {
@@ -133,12 +133,12 @@ struct RootView: View {
         // still playing in music mode, so it can always be stopped), else the songs' player,
         // which belongs to music mode.
         .modifier(MiniPlayerAccessory(isEnabled: !model.isSelectingSongs
-                                      && (showsVideoBar || (player.current != nil && model.settings.mode == .music) || showsRemoteBar || model.spotifyDJ?.isActive == true || model.spotifyExternal?.isActive == true)) {
+                                      && (showsVideoBar || (player.current != nil && model.settings.mode == .music) || showsRemoteBar || model.spotifyDJ?.isActive == true || model.remoteSession != nil)) {
             if showsVideoBar {
                 VideoMiniPlayer(playback: model.videos) {
                     if let video = model.videos.current { model.open(.video(video)) }
                 }
-            } else if let ext = model.spotifyExternal, ext.isActive {
+            } else if let ext = model.remoteSession {
                 SpotifyExternalMiniBar(controller: ext)
                     .matchedTransitionSource(id: "player", in: playerTransition)
                     .onTapGesture { showsNowPlaying = true }
