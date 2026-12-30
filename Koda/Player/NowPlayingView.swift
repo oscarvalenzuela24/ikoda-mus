@@ -370,7 +370,7 @@ struct NowPlayingView: View {
                             .foregroundStyle(.white.opacity(0.55))
                             .lineLimit(1)
                     } else if djActive {
-                        Text("DJ de Spotify")
+                        Text(dj.sourceName)
                             .font(.scaled(.caption2))
                             .foregroundStyle(.white.opacity(0.55))
                             .lineLimit(1)

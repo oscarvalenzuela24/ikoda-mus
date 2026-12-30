@@ -1,21 +1,37 @@
 import Foundation
 
+/// Un artista o álbum enlazado desde una pista, para poder abrir su página.
+public struct SpotifyRef: Hashable, Codable, Sendable {
+    public var id: String
+    public var name: String
+
+    public init(id: String, name: String) {
+        self.id = id
+        self.name = name
+    }
+}
+
 /// A Spotify track as the catalogue layer sees it, before any YouTube resolution.
 /// Sigue el modelo de mus (misma canción en Spotify y en YouTube): el id de
 /// Spotify es la identidad; el videoId se resuelve al reproducir aquí.
-public struct SpotifyTrack: Identifiable, Hashable, Sendable {
+public struct SpotifyTrack: Identifiable, Hashable, Codable, Sendable {
     public var id: String
     public var title: String
     public var artistLine: String
+    public var artists: [SpotifyRef]
     public var albumTitle: String?
+    public var albumId: String?
     public var durationMs: Double
     public var artworkURL: URL?
 
-    public init(id: String, title: String, artistLine: String, albumTitle: String? = nil, durationMs: Double = 0, artworkURL: URL? = nil) {
+    public init(id: String, title: String, artistLine: String, artists: [SpotifyRef] = [], albumTitle: String? = nil, albumId: String? = nil,
+                durationMs: Double = 0, artworkURL: URL? = nil) {
         self.id = id
         self.title = title
         self.artistLine = artistLine
+        self.artists = artists
         self.albumTitle = albumTitle
+        self.albumId = albumId
         self.durationMs = durationMs
         self.artworkURL = artworkURL
     }
@@ -25,7 +41,7 @@ public struct SpotifyTrack: Identifiable, Hashable, Sendable {
     public var artwork: Artwork? { artworkURL.map { Artwork(url: $0) } }
 }
 
-public struct SpotifyPlaylist: Identifiable, Hashable, Sendable {
+public struct SpotifyPlaylist: Identifiable, Hashable, Codable, Sendable {
     public var id: String
     public var name: String
     public var detail: String?
@@ -42,6 +58,69 @@ public struct SpotifyPlaylist: Identifiable, Hashable, Sendable {
 
     public var uri: String { "spotify:playlist:\(id)" }
     public var artwork: Artwork? { artworkURL.map { Artwork(url: $0) } }
+}
+
+public struct SpotifyAlbum: Identifiable, Hashable, Codable, Sendable {
+    public var id: String
+    public var name: String
+    public var artistLine: String
+    public var artists: [SpotifyRef]
+    /// "album", "single" o "compilation".
+    public var kind: String
+    public var year: String?
+    public var artworkURL: URL?
+
+    public init(id: String, name: String, artistLine: String = "", artists: [SpotifyRef] = [], kind: String = "album", year: String? = nil, artworkURL: URL? = nil) {
+        self.id = id
+        self.name = name
+        self.artistLine = artistLine
+        self.artists = artists
+        self.kind = kind
+        self.year = year
+        self.artworkURL = artworkURL
+    }
+
+    public var uri: String { "spotify:album:\(id)" }
+    public var artwork: Artwork? { artworkURL.map { Artwork(url: $0) } }
+}
+
+public struct SpotifyArtist: Identifiable, Hashable, Codable, Sendable {
+    public var id: String
+    public var name: String
+    public var artworkURL: URL?
+
+    public init(id: String, name: String, artworkURL: URL? = nil) {
+        self.id = id
+        self.name = name
+        self.artworkURL = artworkURL
+    }
+
+    public var uri: String { "spotify:artist:\(id)" }
+    public var artwork: Artwork? { artworkURL.map { Artwork(url: $0) } }
+}
+
+/// La página de un artista: lo que la API pública deja reunir.
+public struct SpotifyArtistPage: Codable, Sendable {
+    public var artist: SpotifyArtist
+    public var songs: [SpotifyTrack]
+    public var albums: [SpotifyAlbum]
+
+    public init(artist: SpotifyArtist, songs: [SpotifyTrack], albums: [SpotifyAlbum]) {
+        self.artist = artist
+        self.songs = songs
+        self.albums = albums
+    }
+}
+
+public struct SpotifySearchResults: Sendable {
+    public var tracks: [SpotifyTrack] = []
+    public var artists: [SpotifyArtist] = []
+    public var albums: [SpotifyAlbum] = []
+    public var playlists: [SpotifyPlaylist] = []
+
+    public init() {}
+
+    public var isEmpty: Bool { tracks.isEmpty && artists.isEmpty && albums.isEmpty && playlists.isEmpty }
 }
 
 public struct SpotifyDevice: Identifiable, Hashable, Sendable {
@@ -125,9 +204,9 @@ extension SpotifyError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .notConnected:
-            return "Spotify no está conectado. Conecta tu cuenta en la pestana Spotify."
+            return "Spotify no está conectado. Conecta tu cuenta en Ajustes → Spotify."
         case .missingClientId:
-            return "Falta el Client ID de Spotify. Pegalo en la pestana Spotify."
+            return "Falta el Client ID de Spotify. Pégalo en Ajustes → Spotify."
         case .cancelled:
             return "Conexion cancelada."
         case .noCode:

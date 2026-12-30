@@ -235,37 +235,33 @@ public final class SpotifyAPIClient {
             pages += 1
             let obj = try await request("/me/playlists?limit=50&offset=\(offset)")
             let items = (obj["items"] as? [[String: Any]]) ?? []
-            for p in items {
-                guard let id = p["id"] as? String, let name = p["name"] as? String else { continue }
-                // Paginacion por offset sobre lista cambiante puede repetir: sin duplicar en la rejilla.
-                guard seenIDs.insert(id).inserted else { continue }
-                let images = (p["images"] as? [[String: Any]]) ?? []
-                let owner = ((p["owner"] as? [String: Any])?["display_name"] as? String) ?? ""
-                out.append(SpotifyPlaylist(id: id, name: name, detail: owner.isEmpty ? nil : owner,
-                                           trackCount: ((p["items"] as? [String: Any])?["total"] as? Int) ?? ((p["tracks"] as? [String: Any])?["total"] as? Int),
-                                           artworkURL: Self.firstArtworkURL(images)))
-            }
+            // Paginacion por offset sobre lista cambiante puede repetir: sin duplicar en la rejilla.
+            out += items.compactMap { Self.parsePlaylist($0) }.filter { seenIDs.insert($0.id).inserted }
             if items.isEmpty || obj["next"] as? String == nil || obj["next"] is NSNull { break }
             offset += items.count
         }
         return out
     }
 
-    /// `maxPages <= 0` = todos los Me gusta (solo lo pide la lista completa; el catalogo usa 4).
+    /// Una página de Me gusta: sus canciones, dónde empieza la siguiente y cuántas hay en total.
+    func likedPage(offset: Int) async throws -> (tracks: [SpotifyTrack], next: Int?, total: Int) {
+        let obj = try await request("/me/tracks?limit=50&offset=\(offset)")
+        let items = (obj["items"] as? [[String: Any]]) ?? []
+        let tracks = items.compactMap { Self.parseTrack($0["track"] as? [String: Any]) ?? Self.parseTrack($0["item"] as? [String: Any]) }
+        let more = !items.isEmpty && obj["next"] as? String != nil
+        return (tracks, more ? offset + items.count : nil, obj["total"] as? Int ?? offset + items.count)
+    }
+
+    /// `maxPages <= 0` = todos los Me gusta.
     public func likedTracks(maxPages: Int = 4) async throws -> [SpotifyTrack] {
         var tracks: [SpotifyTrack] = []
-        var offset = 0
+        var offset: Int? = 0
         var pages = 0
-        let pageLimit = maxPages <= 0 ? 1000 : maxPages
-        while pages < pageLimit {
+        while let start = offset, maxPages <= 0 || pages < maxPages {
+            let page = try await likedPage(offset: start)
+            tracks += page.tracks
+            offset = page.next
             pages += 1
-            let obj = try await request("/me/tracks?limit=50&offset=\(offset)")
-            let items = (obj["items"] as? [[String: Any]]) ?? []
-            for it in items {
-                if let t = Self.parseTrack(it["track"] as? [String: Any]) ?? Self.parseTrack(it["item"] as? [String: Any]) { tracks.append(t) }
-            }
-            if items.isEmpty || obj["next"] as? String == nil || obj["next"] is NSNull { break }
-            offset += items.count
         }
         return tracks
     }
@@ -279,6 +275,11 @@ public final class SpotifyAPIClient {
 
     /// `maxPages <= 0` = todas las paginas (la lista completa, no 400).
     public func playlistTracks(id: String, maxPages: Int = 0) async throws -> [SpotifyTrack] {
+        try await playlistPage(id: id, maxPages: maxPages).tracks
+    }
+
+    /// Las pistas y si están todas: un fallo a mitad de una lista larga deja las ya traídas.
+    func playlistPage(id: String, maxPages: Int = 0) async throws -> (tracks: [SpotifyTrack], isComplete: Bool) {
         var tracks: [SpotifyTrack] = []
         var offset = 0
         var pages = 0
@@ -295,7 +296,7 @@ public final class SpotifyAPIClient {
                 // Las paginas ya traidas se conservan (el pie "X de Y" lo enseña):
                 // un fallo en la ultima pagina no tira una playlist larga a cero.
                 if tracks.isEmpty { throw error }
-                break
+                return (tracks, false)
             }
             let items = (obj["items"] as? [[String: Any]]) ?? []
             for it in items {
@@ -305,30 +306,147 @@ public final class SpotifyAPIClient {
             if items.isEmpty || obj["next"] as? String == nil || obj["next"] is NSNull { break }
             offset += items.count
         }
-        return tracks
+        return (tracks, true)
     }
 
-    public func searchTracks(_ query: String, limit: Int = 20) async throws -> [SpotifyTrack] {
+    /// Los álbumes guardados en la biblioteca de Spotify, del más reciente al más antiguo.
+    public func savedAlbums(maxPages: Int = 4) async throws -> [SpotifyAlbum] {
+        var out: [SpotifyAlbum] = []
+        var offset = 0
+        for _ in 0..<max(1, maxPages) {
+            let obj = try await request("/me/albums?limit=50&offset=\(offset)")
+            let items = (obj["items"] as? [[String: Any]]) ?? []
+            out += items.compactMap { Self.parseAlbum($0["album"] as? [String: Any]) }
+            if items.isEmpty || obj["next"] as? String == nil { break }
+            offset += items.count
+        }
+        return out
+    }
+
+    /// Un álbum con sus pistas. Las pistas de un álbum llegan sin álbum ni portada: los ponen aquí.
+    public func album(id: String) async throws -> (album: SpotifyAlbum, tracks: [SpotifyTrack]) {
+        let obj = try await request("/albums/\(encode(id))")
+        guard let album = Self.parseAlbum(obj) else { throw SpotifyError.http(-1, "Respuesta de álbum inesperada") }
+        var page = (obj["tracks"] as? [String: Any]) ?? [:]
+        var tracks: [SpotifyTrack] = []
+        var offset = 0
+        while true {
+            let items = (page["items"] as? [[String: Any]]) ?? []
+            tracks += items.compactMap { Self.parseTrack($0, album: album) }
+            offset += items.count
+            guard !items.isEmpty, page["next"] as? String != nil else { break }
+            page = try await request("/albums/\(encode(id))/tracks?limit=50&offset=\(offset)")
+        }
+        return (album, tracks)
+    }
+
+    public func artist(id: String) async throws -> SpotifyArtist {
+        let obj = try await request("/artists/\(encode(id))")
+        guard let artist = Self.parseArtist(obj) else { throw SpotifyError.http(-1, "Respuesta de artista inesperada") }
+        return artist
+    }
+
+    /// La página de un artista. Sus más escuchadas ya no existen en la API (feb-2026), así que
+    /// las canciones salen de la búsqueda, que las da por popularidad, quedándose solo con las suyas.
+    public func artistPage(id: String, name: String) async throws -> SpotifyArtistPage {
+        async let profile = artist(id: id)
+        async let found = try? searchTracks("artist:\"\(name)\"")
+        async let releases = try? artistAlbums(id: id)
+        let artist = try await profile
+        let songs = (await found ?? []).filter { track in track.artists.contains { $0.id == id } }
+        return SpotifyArtistPage(artist: artist, songs: songs, albums: await releases ?? [])
+    }
+
+    /// De diez en diez: es el máximo que acepta hoy esta ruta para una app en modo desarrollador.
+    func artistAlbums(id: String, maxPages: Int = 3) async throws -> [SpotifyAlbum] {
+        var out: [SpotifyAlbum] = []
+        var seen = Set<String>()
+        var offset = 0
+        for _ in 0..<maxPages {
+            let obj: [String: Any]
+            do {
+                obj = try await request("/artists/\(encode(id))/albums?include_groups=album,single&limit=10&offset=\(offset)")
+            } catch {
+                if out.isEmpty { throw error }
+                break
+            }
+            let items = (obj["items"] as? [[String: Any]]) ?? []
+            out += items.compactMap { Self.parseAlbum($0) }.filter { seen.insert($0.id).inserted }
+            if items.isEmpty || obj["next"] as? String == nil { break }
+            offset += items.count
+        }
+        return out
+    }
+
+    public func searchTracks(_ query: String, limit: Int = 10) async throws -> [SpotifyTrack] {
         // Feb-2026: el maximo de busqueda bajo de 50 a 10.
         let obj = try await request("/search?q=\(encode(query))&type=track&limit=\(min(limit, 10))")
-        let tracks = ((obj["tracks"] as? [String: Any])?["items"] as? [[String: Any]]) ?? []
-        return tracks.compactMap { Self.parseTrack($0) }
+        return Self.parseSearch(obj).tracks
+    }
+
+    /// Canciones, artistas, álbumes y playlists de una vez.
+    public func search(_ query: String) async throws -> SpotifySearchResults {
+        Self.parseSearch(try await request("/search?q=\(encode(query))&type=track,artist,album,playlist&limit=10"))
     }
 
     // MARK: Parseo
 
-    static func parseTrack(_ t: [String: Any]?) -> SpotifyTrack? {
+    static func parseSearch(_ obj: [String: Any]) -> SpotifySearchResults {
+        // La busqueda de playlists mete nulos entre los resultados: fila a fila, no de golpe.
+        func items(_ key: String) -> [[String: Any]] {
+            (((obj[key] as? [String: Any])?["items"] as? [Any]) ?? []).compactMap { $0 as? [String: Any] }
+        }
+        var out = SpotifySearchResults()
+        out.tracks = items("tracks").compactMap { parseTrack($0) }
+        out.artists = items("artists").compactMap { parseArtist($0) }
+        out.albums = items("albums").compactMap { parseAlbum($0) }
+        out.playlists = items("playlists").compactMap { parsePlaylist($0) }
+        return out
+    }
+
+    /// `album` pone lo que falta en las pistas que llegan dentro de su propio álbum.
+    static func parseTrack(_ t: [String: Any]?, album parent: SpotifyAlbum? = nil) -> SpotifyTrack? {
         guard let t, let id = t["id"] as? String, let name = t["name"] as? String else { return nil }
         // Episodios y locales no son canciones: su uri/duracion mentirian al resolver.
         if let type = t["type"] as? String, type != "track" { return nil }
         if (t["is_local"] as? Bool) == true { return nil }
-        let artists = ((t["artists"] as? [[String: Any]]) ?? []).compactMap { $0["name"] as? String }
+        let artists = (t["artists"] as? [[String: Any]]) ?? []
         let album = t["album"] as? [String: Any]
         let images = (album?["images"] as? [[String: Any]]) ?? []
         let durMs = (t["duration_ms"] as? Double) ?? Double((t["duration_ms"] as? Int) ?? 0)
-        return SpotifyTrack(id: id, title: name, artistLine: artists.joined(separator: ", "),
-                            albumTitle: album?["name"] as? String, durationMs: durMs,
-                            artworkURL: Self.firstArtworkURL(images))
+        return SpotifyTrack(id: id, title: name, artistLine: artists.compactMap { $0["name"] as? String }.joined(separator: ", "),
+                            artists: parseRefs(artists),
+                            albumTitle: album?["name"] as? String ?? parent?.name, albumId: album?["id"] as? String ?? parent?.id,
+                            durationMs: durMs, artworkURL: Self.firstArtworkURL(images) ?? parent?.artworkURL)
+    }
+
+    static func parseAlbum(_ a: [String: Any]?) -> SpotifyAlbum? {
+        guard let a, let id = a["id"] as? String, let name = a["name"] as? String else { return nil }
+        let artists = (a["artists"] as? [[String: Any]]) ?? []
+        return SpotifyAlbum(id: id, name: name, artistLine: artists.compactMap { $0["name"] as? String }.joined(separator: ", "),
+                            artists: parseRefs(artists), kind: a["album_type"] as? String ?? "album",
+                            year: (a["release_date"] as? String).map { String($0.prefix(4)) },
+                            artworkURL: firstArtworkURL((a["images"] as? [[String: Any]]) ?? []))
+    }
+
+    static func parseArtist(_ a: [String: Any]?) -> SpotifyArtist? {
+        guard let a, let id = a["id"] as? String, let name = a["name"] as? String else { return nil }
+        return SpotifyArtist(id: id, name: name, artworkURL: firstArtworkURL((a["images"] as? [[String: Any]]) ?? []))
+    }
+
+    static func parsePlaylist(_ p: [String: Any]?) -> SpotifyPlaylist? {
+        guard let p, let id = p["id"] as? String, let name = p["name"] as? String else { return nil }
+        let owner = ((p["owner"] as? [String: Any])?["display_name"] as? String) ?? ""
+        return SpotifyPlaylist(id: id, name: name, detail: owner.isEmpty ? nil : owner,
+                               trackCount: ((p["items"] as? [String: Any])?["total"] as? Int) ?? ((p["tracks"] as? [String: Any])?["total"] as? Int),
+                               artworkURL: firstArtworkURL((p["images"] as? [[String: Any]]) ?? []))
+    }
+
+    private static func parseRefs(_ artists: [[String: Any]]) -> [SpotifyRef] {
+        artists.compactMap { artist in
+            guard let id = artist["id"] as? String, let name = artist["name"] as? String else { return nil }
+            return SpotifyRef(id: id, name: name)
+        }
     }
 
     /// La primera imagen con URL valida (si la primera entrada viene rota, no se pierde la portada).

@@ -22,6 +22,7 @@ public struct Artwork: Hashable, Codable, Sendable {
     /// `s<digits>`, so rewriting the whole URL corrupts it into a 404.
     public func url(pixels: Int) -> URL {
         let string = url.absoluteString
+        if string.contains("i.scdn.co/image/") { return Self.spotifyURL(string, pixels: pixels) ?? url }
         guard string.contains("googleusercontent.com") || string.contains("ggpht.com"),
               let separator = string.lastIndex(of: "=") else { return url }
         let head = string[..<separator]
@@ -29,6 +30,22 @@ public struct Artwork: Hashable, Codable, Sendable {
         directives = directives.replacingOccurrences(of: #"w\d+-h\d+"#, with: "w\(pixels)-h\(pixels)", options: .regularExpression)
         directives = directives.replacingOccurrences(of: #"(?<![a-z])s\d+"#, with: "s\(pixels)", options: .regularExpression)
         return URL(string: head + directives) ?? url
+    }
+
+    /// Spotify names an image's size in its id: album covers come at 640, 300 and 64, artist
+    /// photos at 640, 320 and 160. A row's thumbnail asked for whole is ten times the download.
+    private static func spotifyURL(_ string: String, pixels: Int) -> URL? {
+        let families = [
+            ["ab67616d0000b273", "ab67616d00001e02", "ab67616d00004851"],
+            ["ab6761610000e5eb", "ab67616100005174", "ab6761610000f178"],
+        ]
+        for sizes in families {
+            guard let current = sizes.first(where: { string.contains("/image/" + $0) }) else { continue }
+            let small = sizes[2] == "ab67616d00004851" ? 64 : 160
+            let wanted = pixels <= small ? sizes[2] : pixels <= 320 ? sizes[1] : sizes[0]
+            return URL(string: string.replacingOccurrences(of: current, with: wanted))
+        }
+        return nil
     }
 }
 

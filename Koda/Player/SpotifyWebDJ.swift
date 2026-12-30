@@ -33,6 +33,20 @@ final class SpotifyWebDJController {
     private(set) var stateArtist = ""
     private(set) var isPaused = true
     var lastError: String?
+    /// Lo que se le pidió tocar: el DJ, o una lista que Spotify solo deja sonar en su reproductor.
+    /// Nil cuando la música llegó desde otro dispositivo.
+    private(set) var contextURI: String?
+    private(set) var sourceName = "DJ de Spotify"
+    /// Está sonando el DJ, no otra cosa de Spotify.
+    var isDJ: Bool { isActive && contextURI == SpotifyPlayback.djContextURI }
+    @ObservationIgnored private var stoppedAt = Date.distantPast
+    @ObservationIgnored private var emptyStates = 0
+
+    /// Con este nombre ven a este iPhone Rustify y la app de Spotify. Los anteriores siguen un
+    /// tiempo en la lista de dispositivos de la cuenta.
+    static let phoneName = "mus (iPhone)"
+    static func isThisPhone(_ name: String) -> Bool { [phoneName, "mus DJ", "Koda DJ"].contains(name) }
+
     /// Me gusta de la canción actual del DJ (nil = aún sin saber).
     private(set) var currentTrackLiked: Bool?
     @ObservationIgnored private var likedFetchInFlight = false
@@ -166,9 +180,22 @@ final class SpotifyWebDJController {
     /// Arranca la sesión DJ en el dispositivo SDK local (con voz). Secuencia
     /// de mus: esperar dispositivo -> activar elemento (esperado) -> ceder el
     /// Lock Screen y pausar Koda -> PUT del contexto DJ (un reintento).
-    func start() async {
-        guard !isActive, !isStarting else { return }
+    func start(context: String = SpotifyPlayback.djContextURI, title: String = "DJ de Spotify") async {
+        guard !isStarting else { return }
+        if isActive {
+            // Ya es suya la música: solo cambia lo que toca.
+            guard contextURI != context else { return resumeFromUI() }
+            do {
+                try await api.play(deviceId: sdkDeviceId, contextUri: context)
+                contextURI = context
+                sourceName = title
+            } catch {
+                lastError = error.localizedDescription
+            }
+            return
+        }
         isStarting = true
+        sourceName = title
         defer { isStarting = false }
         let generation = startGeneration
         lastError = nil
@@ -188,19 +215,15 @@ final class SpotifyWebDJController {
             guard startGeneration == generation else { return }
             externalSession?.stop(pauseDevice: true)
             tv?.stop()
-            player.externalSessionOwnsNowPlaying = true
-            player.externalCommandHandler = { [weak self] command in
-                self?.handle(command) ?? false
-            }
-            player.pause(from: "DJ Spotify aquí")
+            takeOver()
             // Lock normal desde ya: limpia cualquier animada local residual al reclamar.
             publishNowPlaying()
             do {
-                try await api.play(deviceId: deviceId, contextUri: SpotifyPlayback.djContextURI)
+                try await api.play(deviceId: deviceId, contextUri: context)
             } catch let error as SpotifyError {
                 if case .http(let code, _) = error, code == 403 || code == 404 {
                     try? await Task.sleep(for: .milliseconds(500))
-                    try await api.play(deviceId: deviceId, contextUri: SpotifyPlayback.djContextURI)
+                    try await api.play(deviceId: deviceId, contextUri: context)
                 } else {
                     throw error
                 }
@@ -212,7 +235,9 @@ final class SpotifyWebDJController {
                 return
             }
             isActive = true
+            contextURI = context
             playbackFailures = 0
+            emptyStates = 0
             startPolling()
             fetchState()
         } catch {
@@ -225,11 +250,52 @@ final class SpotifyWebDJController {
         }
     }
 
+    private func takeOver() {
+        player.externalSessionOwnsNowPlaying = true
+        player.externalCommandHandler = { [weak self] command in
+            self?.handle(command) ?? false
+        }
+        player.pause(from: "Spotify aquí")
+    }
+
+    /// Desde Rustify o la app de Spotify pasaron la música a este iPhone.
+    private func adoptIncoming(_ data: [String: Any]) {
+        // Lo recién parado aún manda algún estado sonando: eso no es una llegada.
+        guard data["paused"] as? Bool == false, data["track"] is [String: Any], sdkDeviceId != nil,
+              tv?.isChosen != true, Date().timeIntervalSince(stoppedAt) > 5 else { return }
+        externalSession?.stop()
+        takeOver()
+        contextURI = nil
+        sourceName = "Spotify"
+        lastError = nil
+        playbackFailures = 0
+        emptyStates = 0
+        isActive = true
+        startPolling()
+        applyState(data)
+        let generation = startGeneration
+        Task { @MainActor in
+            _ = await evaluate("window.__musShouldSound = true")
+            await activate()
+            guard startGeneration == generation, isActive else { return }
+            _ = await evaluate("window.__musDJ && window.__musDJ.resume()")
+        }
+    }
+
+    /// El reproductor ya no tiene nada: la música se pasó a otro dispositivo. Se suelta sin
+    /// mandarle una pausa y, si suena en otro sitio, el reproductor pasa a enseñarlo.
+    private func leftForAnotherDevice() {
+        stop(pausingSpotify: false)
+        Task { await externalSession?.refreshFromSystem() }
+    }
+
     /// Para la sesión: pausa SDK + REST, y el Lock Screen vuelve a Koda.
-    func stop() {
+    func stop(pausingSpotify: Bool = true) {
         startGeneration += 1
         guard isActive || isStarting else { return }
         isActive = false
+        stoppedAt = Date()
+        contextURI = nil
         supplyChain?.cancel()
         supplyChain = nil
         tokenForceRefresh = false
@@ -241,7 +307,7 @@ final class SpotifyWebDJController {
         pollTask?.cancel()
         pollTask = nil
         Task { _ = await evaluate("window.__musShouldSound = false; window.__musDJ && window.__musDJ.pause()") }
-        if let sdkDeviceId {
+        if pausingSpotify, let sdkDeviceId {
             let api = self.api
             let deviceId = sdkDeviceId
             Task { try? await api.pause(deviceId: deviceId) }
@@ -410,7 +476,16 @@ final class SpotifyWebDJController {
         return true
     }
 
+    /// El botón responde al toque; el siguiente estado del reproductor manda.
+    private func showPaused(_ paused: Bool) {
+        lastPositionMs = position() * 1000
+        fetchedAt = Date()
+        isPaused = paused
+        publishNowPlaying()
+    }
+
     private func resumeDJ() {
+        showPaused(false)
         let generation = startGeneration
         Task { @MainActor in
             _ = await evaluate("window.__musShouldSound = true")
@@ -422,6 +497,7 @@ final class SpotifyWebDJController {
     }
 
     private func pauseDJ() {
+        showPaused(true)
         Task { @MainActor in
             _ = await evaluate("window.__musShouldSound = false; window.__musDJ && window.__musDJ.pause()")
             try? await api.pause(deviceId: sdkDeviceId)
@@ -573,7 +649,13 @@ final class SpotifyWebDJController {
     }
 
     private func applyState(_ data: [String: Any]) {
-        guard isActive || isStarting else { return }
+        guard isActive || isStarting else { return adoptIncoming(data) }
+        if data.isEmpty {
+            emptyStates += 1
+            if isActive, emptyStates >= 4 { leftForAnotherDevice() }
+            return
+        }
+        emptyStates = 0
         if let paused = data["paused"] as? Bool, paused != isPaused { isPaused = paused }
         if !isPaused { playbackFailures = 0 }
         let snapshotTrack = data["track"] as? [String: Any]
@@ -621,8 +703,8 @@ final class SpotifyWebDJController {
     private func publishNowPlaying() {
         guard isActive || isStarting else { return }
         var info: [String: Any] = [:]
-        info[MPMediaItemPropertyTitle] = stateTitle.isEmpty ? "DJ de Spotify" : stateTitle
-        info[MPMediaItemPropertyArtist] = stateArtist.isEmpty ? "Spotify DJ" : stateArtist
+        info[MPMediaItemPropertyTitle] = stateTitle.isEmpty ? sourceName : stateTitle
+        info[MPMediaItemPropertyArtist] = stateArtist.isEmpty ? "Spotify" : stateArtist
         if let lastAlbumName {
             info[MPMediaItemPropertyAlbumTitle] = lastAlbumName
         }
@@ -648,8 +730,8 @@ final class SpotifyWebDJController {
     /// the sound: the page has to describe the song itself, or nothing of ours shows.
     private func publishWebNowPlaying() {
         let card: [String: Any] = [
-            "title": stateTitle.isEmpty ? "DJ de Spotify" : stateTitle,
-            "artist": stateArtist.isEmpty ? "Spotify DJ" : stateArtist,
+            "title": stateTitle.isEmpty ? sourceName : stateTitle,
+            "artist": stateArtist.isEmpty ? "Spotify" : stateArtist,
             "album": lastAlbumName ?? "",
             "artwork": lastArtworkURL?.absoluteString ?? "",
             "duration": lastDurationMs / 1000,
@@ -793,7 +875,7 @@ final class SpotifyWebDJController {
     function musInitPlayer(){
       if (musPlayer) return;
       musPlayer = new Spotify.Player({
-        name: 'mus DJ',
+        name: '\(phoneName)',
         getOAuthToken: function(cb){ var id = ++musTokenSeq; window.__musTokenCbs.push({id:id, cb:cb}); musPost('token', {id:id}); },
         volume: 0.9
       });
@@ -847,12 +929,12 @@ struct SpotifyDJMiniBar: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: "mic.circle.fill").foregroundStyle(.orange)
+            ArtworkView(artwork: controller.artwork, size: isInline ? 28 : 36, cornerRadius: isInline ? 8 : 10)
             VStack(alignment: .leading, spacing: 1) {
-                Text(controller.stateTitle.isEmpty ? "DJ de Spotify" : controller.stateTitle)
+                Text(controller.stateTitle.isEmpty ? controller.sourceName : controller.stateTitle)
                     .font(.subheadline.weight(.semibold)).lineLimit(1)
                 if !isInline {
-                    Text(controller.stateArtist.isEmpty ? "Spotify DJ" : controller.stateArtist)
+                    Text(controller.stateArtist.isEmpty ? "Spotify" : controller.stateArtist)
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
             }

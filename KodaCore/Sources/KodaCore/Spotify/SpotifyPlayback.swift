@@ -14,8 +14,26 @@ public final class SpotifyPlayback {
     public let api: SpotifyAPIClient
     public let music: YouTubeMusic
 
-    /// trackId de Spotify -> canción ya resuelta: no se busca dos veces.
-    @ObservationIgnored private var cache: [String: Song] = [:]
+    /// Lo guardado en disco: qué canción de YouTube es cada una de Spotify.
+    private struct Match: Codable, Sendable {
+        var song: Song
+        var usedAt: Date
+    }
+
+    /// trackId de Spotify -> canción ya resuelta: no se busca dos veces, tampoco tras reabrir la app.
+    @ObservationIgnored private var cache: [String: Match] = [:]
+    @ObservationIgnored private let disk: SpotifyDisk?
+    @ObservationIgnored private var restoring: Task<Void, Never>?
+    @ObservationIgnored private var saving: Task<Void, Never>?
+    /// Búsquedas en marcha: tocar una canción que ya se está preparando espera a la misma.
+    @ObservationIgnored private var searching: [String: Task<Song?, Never>] = [:]
+    @ObservationIgnored private var preparing: Task<Void, Never>?
+    /// Tras un 429 no se prepara nada por adelantado durante un rato: solo lo que se toca.
+    @ObservationIgnored private var quietUntil = Date.distantPast
+    /// Videos que YouTube dio por no disponibles: se busca otra versión en vez de repetirlos.
+    @ObservationIgnored private var refused: Set<String> = []
+    /// Spotify no deja leer la lista del DJ a esta app: no se vuelve a pedir en cada toque.
+    @ObservationIgnored private var djListRefused = false
     /// Ultimo error de busqueda (distingue "sin versión" de "YouTube no respondia").
     public private(set) var lastResolveError: String?
     /// Indice inverso canción->track (antes: barrido+sort de toda la cache por llamada).
@@ -24,14 +42,76 @@ public final class SpotifyPlayback {
     /// machacando YouTube con el resto de la ventana (hasta 60 pistas x 6
     /// busquedas). Se reinicia al entrar en cada lote/trozo.
     @ObservationIgnored private var rateLimitAbort = false
+    /// Justo antes de que suene algo aquí: quien tuviera la música fuera (el DJ, un altavoz) la
+    /// suelta, o la cola nueva se quedaría en la primera canción.
+    @ObservationIgnored public var willPlay: (() -> Void)?
     /// Generacion de la ultima orden: lo resuelto en segundo plano solo se
     /// encola si su orden sigue vigente. Se incrementa AL ENTRAR, asi manda
     /// el ultimo toque, no el ultimo en terminar de resolver.
     @ObservationIgnored private var playGeneration = 0
 
-    public init(api: SpotifyAPIClient, music: YouTubeMusic) {
+    /// `directory` es donde se guardan las equivalencias; nil no guarda nada.
+    public init(api: SpotifyAPIClient, music: YouTubeMusic, directory: URL? = nil) {
         self.api = api
         self.music = music
+        disk = directory.map { SpotifyDisk(directory: $0) }
+        restoring = Task { [weak self] in await self?.restore() }
+    }
+
+    private func restore() async {
+        guard let saved = await disk?.load([String: Match].self, "matches") else { return }
+        cache.merge(saved) { current, _ in current }
+        for (trackId, match) in cache { index(match.song, for: trackId) }
+    }
+
+    /// Escribe ya las equivalencias pendientes (la app se va a segundo plano).
+    public func flush() {
+        guard saving != nil else { return }
+        saving?.cancel()
+        saving = nil
+        disk?.save(cache, "matches")
+    }
+
+    private func saveSoon() {
+        guard disk != nil, saving == nil else { return }
+        saving = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled else { return }
+            self?.flush()
+        }
+    }
+
+    /// YouTube dice que ese video ya no se puede reproducir: la próxima vez se busca otro.
+    public func forget(_ song: Song) {
+        refused.insert(song.id)
+        let tracks = cache.filter { $0.value.song.id == song.id }.map(\.key)
+        guard !tracks.isEmpty else { return }
+        for id in tracks { cache[id] = nil }
+        reverseCache[song.id] = nil
+        saveSoon()
+    }
+
+    /// La versión de YouTube de una pista, si ya se sabe.
+    public func knownSong(for track: SpotifyTrack) -> Song? { cache[track.id]?.song }
+
+    /// Busca por adelantado las primeras canciones de una lista recién abierta y deja listo el
+    /// audio de la primera, para que tocar suene al momento.
+    public func prepare(_ tracks: [SpotifyTrack], limit: Int = 8) {
+        preparing?.cancel()
+        let wanted = Array(tracks.prefix(limit))
+        guard !wanted.isEmpty else { return }
+        preparing = Task(priority: .utility) { [weak self] in
+            // Pasar de largo por una página no gasta búsquedas.
+            try? await Task.sleep(for: .milliseconds(350))
+            for (position, track) in wanted.enumerated() {
+                guard let self, !Task.isCancelled, Date() >= self.quietUntil else { return }
+                await self.restoring?.value
+                let known = self.cache[track.id] != nil
+                let song = await self.resolve(track)
+                if position == 0, let song, !Task.isCancelled { _ = try? await self.music.stream(for: song.id) }
+                if !known { try? await Task.sleep(for: .milliseconds(200)) }
+            }
+        }
     }
 
     /// La playlist oficial del DJ de Spotify (la misma que usa mus).
@@ -44,7 +124,20 @@ public final class SpotifyPlayback {
     /// "artista titulo", luego solo el titulo, y por ultimo la busqueda
     /// general (canciones + tarjeta superior).
     public func resolve(_ track: SpotifyTrack) async -> Song? {
-        if let cached = cache[track.id] { return cached }
+        await restoring?.value
+        if let known = cache[track.id] {
+            cache[track.id]?.usedAt = Date()
+            return known.song
+        }
+        if let running = searching[track.id] { return await running.value }
+        let task = Task { await self.search(for: track) }
+        searching[track.id] = task
+        let song = await task.value
+        searching[track.id] = nil
+        return song
+    }
+
+    private func search(for track: SpotifyTrack) async -> Song? {
         let queries = ["\(track.artistLine) \(track.title)", track.title]
         var seen: Set<String> = []
         var sawError: String?
@@ -54,7 +147,7 @@ public final class SpotifyPlayback {
             if let error { sawError = error }
             if failure == .rateLimited || failure == .botCheck { sawRateLimit = true }
             guard let results else { continue }
-            let fresh = results.songs.filter { seen.insert($0.id).inserted }
+            let fresh = results.songs.filter { !refused.contains($0.id) && seen.insert($0.id).inserted }
             if let song = Self.bestMatch(fresh, for: track) {
                 let enriched = await enrich(song, track: track)
                 storeInCache(enriched, for: track.id)
@@ -66,7 +159,7 @@ public final class SpotifyPlayback {
         if let allError { sawError = allError }
         if allFailure == .rateLimited || allFailure == .botCheck { sawRateLimit = true }
         if let allResults {
-            let pool = (allResults.topSongs + allResults.songs).filter { seen.insert($0.id).inserted }
+            let pool = (allResults.topSongs + allResults.songs).filter { !refused.contains($0.id) && seen.insert($0.id).inserted }
             if let song = Self.bestMatch(pool, for: track) {
                 let enriched = await enrich(song, track: track)
                 storeInCache(enriched, for: track.id)
@@ -74,23 +167,29 @@ public final class SpotifyPlayback {
                 return enriched
             }
         }
-        if sawRateLimit { rateLimitAbort = true }
+        if sawRateLimit {
+            rateLimitAbort = true
+            quietUntil = Date().addingTimeInterval(90)
+        }
         lastResolveError = sawError
         return nil
     }
 
-    /// Guarda en cache (+indice inverso, con tope para sesiones largas).
     private func storeInCache(_ song: Song, for trackId: String) {
-        cache[trackId] = song
-        let existing = reverseCache[song.id]
-        if existing == nil || trackId < existing! { reverseCache[song.id] = trackId }
-        if cache.count > 1024 {
-            for key in Array(cache.keys.prefix(256)) {
-                if let evicted = cache.removeValue(forKey: key), reverseCache[evicted.id] == key {
-                    reverseCache.removeValue(forKey: evicted.id)
-                }
+        cache[trackId] = Match(song: song, usedAt: Date())
+        index(song, for: trackId)
+        if cache.count > 6000 {
+            for (id, old) in cache.sorted(by: { $0.value.usedAt < $1.value.usedAt }).prefix(1000) {
+                cache[id] = nil
+                if reverseCache[old.song.id] == id { reverseCache[old.song.id] = nil }
             }
         }
+        saveSoon()
+    }
+
+    private func index(_ song: Song, for trackId: String) {
+        if let existing = reverseCache[song.id], existing <= trackId { return }
+        reverseCache[song.id] = trackId
     }
 
     /// Una busqueda con UN reintento corto si LANZA (red/429): un fallo
@@ -173,24 +272,6 @@ public final class SpotifyPlayback {
         return tracks.indices.compactMap { songsByIndex[$0] }
     }
 
-    /// Resuelve una lista entera en orden, saltando las que no tengan version.
-    public func resolveQueue(_ tracks: [SpotifyTrack]) async -> [Song] {
-        await resolveQueue(tracks, shouldContinue: { true })
-    }
-
-    /// Como la anterior pero se detiene si la orden deja de ser vigente
-    /// (ritmo de bateria: no seguir buscando para una cola ya abandonada).
-    private func resolveQueue(_ tracks: [SpotifyTrack], shouldContinue: @MainActor () -> Bool) async -> [Song] {
-        rateLimitAbort = false
-        var out: [Song] = []
-        out.reserveCapacity(tracks.count)
-        for track in tracks {
-            guard shouldContinue(), !rateLimitAbort else { break }
-            if let song = await resolve(track) { out.append(song) }
-        }
-        return out
-    }
-
     /// Rellena album/artwork/duracion que la busqueda no traiga: la ruta de
     /// respaldo (.all) no trae album nunca, y sin album el registro guardado
     /// (descarga) queda sin titulo ni enlace de album en toda la app.
@@ -226,14 +307,28 @@ public final class SpotifyPlayback {
         guard !tracks.isEmpty else { return false }
         playGeneration += 1
         let generation = playGeneration
-        var window = Array(tracks.dropFirst(max(0, startIndex)).prefix(60))
-        if shuffled { window.shuffle() }
-        guard let (firstIndex, first) = await firstResolved(window, generation: generation) else { return false }
-        guard playGeneration == generation else { return false }
-        player.play([first])
+        await restoring?.value
+        var window = shuffled ? tracks.shuffled() : Array(tracks.dropFirst(max(0, startIndex)))
+        // Barajando da igual cuál abre: una ya conocida suena sin buscar nada.
+        if shuffled, let known = window.prefix(40).firstIndex(where: { cache[$0.id] != nil }) { window.swapAt(0, known) }
+        return await start(window, player: player, generation: generation)
+    }
+
+    /// Suena la primera que se encuentra, con las que ya se conocen detrás; el resto va llegando.
+    private func start(_ window: [SpotifyTrack], player: Player, generation: Int) async -> Bool {
+        preparing?.cancel()
+        guard let (firstIndex, first) = await firstResolved(window, generation: generation),
+              playGeneration == generation else { return false }
+        var ready = [first]
+        var next = firstIndex + 1
+        while next < window.count, ready.count < 200, let known = cache[window[next].id] {
+            ready.append(known.song)
+            next += 1
+        }
+        willPlay?()
+        player.play(ready)
         player.queueReserved = true
-        let rest = Array(window.dropFirst(firstIndex + 1))
-        enqueueResolvedInBackground(rest, player: player, generation: generation, firstSongID: first.id)
+        enqueueResolvedInBackground(Array(window[next...]), player: player, generation: generation, playing: Set(ready.map(\.id)))
         return true
     }
 
@@ -251,36 +346,29 @@ public final class SpotifyPlayback {
     public func playDJ(player: Player, shuffled: Bool = false) async throws {
         playGeneration += 1
         let generation = playGeneration
-        let tracks: [SpotifyTrack]
-        do {
-            tracks = try await djTracks()
-        } catch let error as SpotifyError {
-            // La playlist oficial del DJ puede venir restringida por la app
-            // (403 de politica): la sesión aquí se arma desde Me gusta, que
-            // sigue siendo catálogo de Spotify resuelto en local.
-            if case .http(let code, _) = error, code == 403 || code == 404 {
-                // Si Me gusta tambien falla, su error es el que se enseña:
-                // es la causa vigente, no la playlist del DJ.
-                let liked = try await api.likedTracks(maxPages: 2)
-                guard !liked.isEmpty else { throw error }
-                tracks = liked
-            } else {
-                throw error
-            }
-        }
-        guard !tracks.isEmpty else { throw SpotifyError.unresolved("la sesión del DJ (vacia)") }
-        var window = Array(tracks.prefix(60))
-        if shuffled { window.shuffle() }
-        guard let (firstIndex, first) = await firstResolved(window, generation: generation) else {
+        let window = try await djWindow(shuffled: shuffled)
+        guard playGeneration == generation else { throw SpotifyError.cancelled }
+        guard !window.isEmpty else { throw SpotifyError.unresolved("la sesión del DJ (vacia)") }
+        guard await start(window, player: player, generation: generation) else {
             if playGeneration != generation { throw SpotifyError.cancelled }
             let detail = lastResolveError.map { " (\($0))" } ?? ""
             throw SpotifyError.unresolved("la sesión del DJ en YouTube Music\(detail)")
         }
-        guard playGeneration == generation else { throw SpotifyError.cancelled }
-        player.play([first])
-        player.queueReserved = true
-        let rest = Array(window.dropFirst(firstIndex + 1))
-        enqueueResolvedInBackground(rest, player: player, generation: generation, firstSongID: first.id)
+    }
+
+    /// La lista del DJ oficial; si Spotify no deja leerla a esta app (403/404), una mezcla de Me
+    /// gusta, distinta cada vez. Si Me gusta también falla, su error es el que se enseña.
+    private func djWindow(shuffled: Bool) async throws -> [SpotifyTrack] {
+        if !djListRefused {
+            do {
+                let tracks = try await djTracks()
+                return shuffled ? tracks.shuffled() : tracks
+            } catch let error as SpotifyError {
+                guard case .http(let code, _) = error, code == 403 || code == 404 else { throw error }
+                djListRefused = true
+            }
+        }
+        return try await api.likedTracks(maxPages: 6).shuffled()
     }
 
     /// DJ en un dispositivo del ecosistema (Alexa/Connect): manda el
@@ -301,19 +389,22 @@ public final class SpotifyPlayback {
 
     private func firstResolved(_ window: [SpotifyTrack], generation: Int) async -> (Int, Song)? {
         rateLimitAbort = false
-        for (index, track) in window.enumerated() {
+        var errors = 0
+        // Unas pocas: si ninguna sale, el problema no es la canción, y seguir era esperar minutos.
+        for (index, track) in window.prefix(10).enumerated() {
             if playGeneration != generation { return nil }
             if let song = await resolve(track) { return (index, song) }
-            if rateLimitAbort { return nil }
+            if lastResolveError != nil { errors += 1 }
+            if rateLimitAbort || errors >= 2 { return nil }
         }
         return nil
     }
 
     /// Resuelve el resto por trozos de 8 y los anade a la cola a medida que
     /// llegan. En cada paso exige: generacion vigente y cola nuestra (la
-    /// canción actual o las siguientes son la sembrada o ya anadidas). Al
+    /// canción actual o las siguientes son las que puso esta orden). Al
     /// terminar (o al abortar por ajeno) libera la reserva de cola.
-    private func enqueueResolvedInBackground(_ rest: [SpotifyTrack], player: Player, generation: Int, firstSongID: String) {
+    private func enqueueResolvedInBackground(_ rest: [SpotifyTrack], player: Player, generation: Int, playing: Set<String>) {
         guard !rest.isEmpty else {
             player.queueReserved = false
             return
@@ -326,30 +417,48 @@ public final class SpotifyPlayback {
             defer {
                 if self.playGeneration == generation { player.queueReserved = false }
             }
-            var expected: Set<String> = [firstSongID]
+            var expected = playing
             var index = 0
+            var failures = 0
+            func isOurs() -> Bool {
+                self.playGeneration == generation
+                    && (player.externalQueue != nil || !player.externalSessionOwnsNowPlaying)
+                    && !Set(player.activeSongIDs).isDisjoint(with: expected)
+            }
             while index < rest.count {
                 // Ritmo de bateria: no resolver todo de golpe. Se continua
                 // cuando quedan pocas en espera (minutos de margen, sin huecos).
-                while index > 0, player.activeSongIDs.count > 4, self.playGeneration == generation, player.externalQueue != nil || !player.externalSessionOwnsNowPlaying {
-                    // Si la cola ya no es la nuestra, no seguir esperando ni resolviendo.
-                    let idsNow = Set(player.activeSongIDs)
-                    guard !idsNow.isDisjoint(with: expected) else { return }
-                    try? await Task.sleep(for: .seconds(2))
+                while player.activeSongIDs.count > 8 {
+                    guard isOurs() else { return }
+                    try? await Task.sleep(for: .seconds(3))
                 }
-                guard self.playGeneration == generation,
-                      !Set(player.activeSongIDs).isDisjoint(with: expected) else { return }
-                let chunk = Array(rest[index..<min(index + 8, rest.count)])
-                let songs = await self.resolveQueue(chunk, shouldContinue: { [weak self] in
-                    self?.playGeneration == generation && (player.externalQueue != nil || !player.externalSessionOwnsNowPlaying)
-                })
-                guard self.playGeneration == generation,
-                      !Set(player.activeSongIDs).isDisjoint(with: expected) else { return }
+                guard isOurs() else { return }
+                self.rateLimitAbort = false
+                var songs: [Song] = []
+                var stuck = false
+                let end = min(index + 8, rest.count)
+                while index < end {
+                    guard self.playGeneration == generation else { return }
+                    if let song = await self.resolve(rest[index]) {
+                        songs.append(song)
+                        failures = 0
+                    } else if self.lastResolveError != nil, failures < 4 {
+                        // Sin red o con YouTube pidiendo aire no es "sin versión": se espera y
+                        // se repite esta misma, en vez de saltarse la lista entera.
+                        failures += 1
+                        stuck = true
+                        break
+                    } else {
+                        failures = 0
+                    }
+                    index += 1
+                }
+                guard isOurs() else { return }
                 if !songs.isEmpty {
                     player.addToQueue(songs)
                     expected.formUnion(songs.map(\.id))
                 }
-                index += chunk.count
+                if stuck { try? await Task.sleep(for: .seconds(Double(failures) * 10)) }
             }
         }
     }

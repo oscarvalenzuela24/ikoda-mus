@@ -350,6 +350,7 @@ struct HomeView: View {
             .animation(.smooth, value: model.state.value == nil)
         }
         .navigationTitle(greeting)
+        .spotifyNotice()
         #if os(iOS)
         .toolbar {
             if app.settings.videoModeEnabled {
@@ -393,10 +394,7 @@ struct HomeView: View {
         JumpBackIn()
 
         if app.spotifyAuth.isConnected {
-            SpotifyDJCard()
-            SpotifyPlaylistsShelf()
-            SpotifyLikedShelf()
-            SpotifyRecentShelf()
+            SpotifyShelves()
         }
 
         if !content.quickPicks.isEmpty {

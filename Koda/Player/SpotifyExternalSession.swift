@@ -179,7 +179,7 @@ final class SpotifyExternalSessionController {
         adoptionInFlight = true
         defer { adoptionInFlight = false }
         guard let state = try? await api.currentlyPlaying(), state.isPlaying,
-              !state.deviceId.isEmpty, state.deviceName != "mus DJ" && state.deviceName != "Koda DJ" else { return }
+              !state.deviceId.isEmpty, !SpotifyWebDJController.isThisPhone(state.deviceName) else { return }
         // Revalidar tras la red: durante la espera pudo arrancar el DJ web o una canción local.
         guard !isActive, webDJ?.isActive != true, webDJ?.isStarting != true,
               auth.isConnected, !player.wantsToPlay, tv?.isChosen != true else { return }
@@ -201,7 +201,10 @@ final class SpotifyExternalSessionController {
                 #if os(iOS)
                 if UIApplication.shared.applicationState != .active { seconds = self.isPaused ? 20 : 12 }
                 #endif
-                try? await Task.sleep(for: .seconds(seconds))
+                // Al acabar la canción se mira justo después, no hasta cinco segundos más tarde.
+                let left = self.durationSec - self.position()
+                if !self.isPaused, self.durationSec > 0, left > 0 { seconds = min(seconds, left + 0.8) }
+                try? await Task.sleep(for: .seconds(max(1, seconds)))
             }
         }
     }
@@ -513,21 +516,27 @@ final class SpotifyExternalSessionController {
         }
     }
 
+    /// El botón responde al toque; el sondeo que sigue corrige si el aparato no hizo caso.
+    private func showPaused(_ paused: Bool) {
+        progressMs = position() * 1000
+        fetchedAt = Date()
+        isPaused = paused
+        publishNowPlaying()
+    }
+
     private func handle(_ command: ExternalPlaybackCommand) -> Bool {
         guard isActive, !deviceId.isEmpty else { return false }
         let api = self.api
         let target = deviceId
         switch command {
         case .play:
+            showPaused(false)
             Task { try? await api.play(deviceId: target); await refreshSoon() }
         case .pause:
+            showPaused(true)
             Task { try? await api.pause(deviceId: target); await refreshSoon() }
         case .toggle:
-            if isPaused {
-                Task { try? await api.play(deviceId: target); await refreshSoon() }
-            } else {
-                Task { try? await api.pause(deviceId: target); await refreshSoon() }
-            }
+            return handle(isPaused ? .play : .pause)
         case .next:
             Task { try? await api.next(deviceId: target); await refreshSoon() }
         case .previous:

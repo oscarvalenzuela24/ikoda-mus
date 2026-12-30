@@ -188,7 +188,7 @@ struct QueuePanel: View {
     private func djQueue(_ dj: SpotifyWebDJController) -> some View {
         VStack(spacing: 12) {
             HStack {
-                Text("DJ de Spotify")
+                Text(dj.sourceName)
                     .font(.scaled(.headline))
                     .foregroundStyle(Color.primary)
                 Spacer()

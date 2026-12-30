@@ -165,12 +165,12 @@ struct SettingsView: View {
                     NavigationLink {
                         SpotifyView()
                     } label: {
-                        SettingLabel("Spotify (Connect y catalogo)", systemImage: "waveform.circle", tint: .green)
+                        SettingLabel("Spotify", systemImage: "waveform.circle", tint: .green)
                     }
                 } header: {
                     Text("Spotify")
                 } footer: {
-                    Text("Tu cuenta de Spotify Premium dentro de mus: catalogo, dispositivos (Connect/Alexa) y DJ. Tus playlists, Me gusta y lo reciente tambien viven en el Home. El token queda en el Keychain de este iPhone.")
+                    Text("Conecta tu cuenta Premium y aparecerá la pestaña Spotify, con tus playlists, Me gusta, la búsqueda y el DJ.")
                 }
 
                 Section {

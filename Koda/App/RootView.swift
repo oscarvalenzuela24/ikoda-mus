@@ -9,6 +9,7 @@ struct RootView: View {
     @State private var radioPath: [Route] = []
     @State private var libraryPath: [Route] = []
     @State private var searchPath: [Route] = []
+    @State private var spotifyPath: [Route] = []
     @State private var videosPath: [Route] = []
     @State private var subscriptionsPath: [Route] = []
     @State private var watchedPath: [Route] = []
@@ -76,6 +77,13 @@ struct RootView: View {
                         LibraryView().routeDestinations()
                     }
                 }
+                if model.spotifyAuth.isConnected {
+                    Tab("Spotify", systemImage: "waveform.circle.fill", value: AppTab.spotify) {
+                        NavigationStack(path: $spotifyPath) {
+                            SpotifyHomeView().routeDestinations()
+                        }
+                    }
+                }
                 Tab(value: AppTab.search, role: .search) {
                     NavigationStack(path: $searchPath) {
                         SearchView().routeDestinations()
@@ -110,6 +118,12 @@ struct RootView: View {
         // Each mode opens on its own Home.
         .onChange(of: model.settings.mode) { _, mode in
             if model.selectedTab.mode != mode { model.selectedTab = mode == .music ? .home : .videos }
+        }
+        // La pestaña se va con la cuenta: no se puede quedar elegida.
+        .onChange(of: model.spotifyAuth.isConnected) { _, connected in
+            guard !connected else { return }
+            spotifyPath = []
+            if model.selectedTab == .spotify { model.selectedTab = .home }
         }
         .tabBarMinimizeBehavior(.onScrollDown)
         // El color por defecto de la app (dock incluido) es el del album que
@@ -216,6 +230,7 @@ struct RootView: View {
             case .watched: watchedPath.append(route)
             case .videoSearch: videoSearchPath.append(route)
             case .search: searchPath.append(route)
+            case .spotify: spotifyPath.append(route)
             }
         }
     }

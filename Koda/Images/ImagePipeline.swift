@@ -97,6 +97,7 @@ actor ImagePipeline {
     /// hosts que `Artwork.url(pixels:)`): clave unica por portada.
     private nonisolated static func canonical720(_ url: URL) -> URL {
         let string = url.absoluteString
+        if string.contains("i.scdn.co/image/") { return Artwork(url: url).url(pixels: 720) }
         guard string.contains("googleusercontent.com") || string.contains("ggpht.com"),
               let separator = string.lastIndex(of: "=") else { return url }
         let head = string[..<separator]

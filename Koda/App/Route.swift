@@ -34,6 +34,12 @@ enum Route: Hashable {
     case nowPlaying
     /// Una playlist del catalogo de Spotify (mus): su detalle resuelve a Koda.
     case spotifyPlaylist(SpotifyPlaylist)
+    case spotifyAlbum(SpotifyAlbum)
+    case spotifyArtist(SpotifyArtist)
+    case spotifyLiked
+    /// Todas las playlists, álbumes y artistas de Spotify.
+    case spotifyLibrary
+    case spotifyAccount
 
     enum SongSource: Hashable {
         case liked, recent, downloaded
@@ -99,7 +105,12 @@ private struct RouteDestinations: ViewModifier {
         case .subscribedChannels: SubscribedChannelsView()
         case .songList(let title, let subtitle, let songs): SongListView(title: title, subtitle: subtitle, songs: songs)
         case .nowPlaying: NowPlayingPage()
-        case .spotifyPlaylist(let playlist): SpotifyPlaylistDetailView(playlist: playlist)
+        case .spotifyPlaylist(let playlist): SpotifyCollectionView(source: .playlist(playlist))
+        case .spotifyAlbum(let album): SpotifyCollectionView(source: .album(album))
+        case .spotifyArtist(let artist): SpotifyArtistView(artist: artist)
+        case .spotifyLiked: SpotifyCollectionView(source: .liked)
+        case .spotifyLibrary: SpotifyLibraryView()
+        case .spotifyAccount: SpotifyView()
         }
     }
 }
@@ -108,7 +119,7 @@ extension Route {
     /// Pages that open out of a cover; the rest push as usual.
     var zooms: Bool {
         switch self {
-        case .album, .artist, .playlist, .userPlaylist, .spotifyPlaylist: true
+        case .album, .artist, .playlist, .userPlaylist, .spotifyPlaylist, .spotifyAlbum, .spotifyArtist: true
         default: false
         }
     }

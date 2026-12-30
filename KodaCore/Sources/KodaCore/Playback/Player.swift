@@ -244,6 +244,8 @@ public final class Player {
 
     /// Called when a song starts playing, for history.
     public var onSongStarted: ((Song) -> Void)?
+    /// YouTube says the song can't be played: whoever picked that video can look for another.
+    public var onUnplayable: ((Song) -> Void)?
     /// Al reanudar la MISMA cancion ya reportada: solo pausa el video (sin re-contar la escucha).
     public var onResume: (() -> Void)?
     /// Called every few seconds of actual sound with the seconds heard since the last call, for listening stats.
@@ -851,6 +853,7 @@ public final class Player {
         switch error as? MusicError {
         case .unplayable:
             // A verdict on this video; the rest of the queue is fine.
+            onUnplayable?(item.song)
             skipBroken(item, message: "This song isn't available")
         case .botCheck:
             phase = .failed("YouTube is refusing playback right now. Try again in a little while.")

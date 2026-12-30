@@ -34,6 +34,8 @@ final class AppModel {
     let spotifyPlayback: SpotifyPlayback
     /// Catalogo de Spotify compartido por Home y la pestana (una carga, TTL).
     let spotifyCatalogue: SpotifyCatalogue
+    /// Reproducir, descargar y Me gusta desde las pantallas de Spotify.
+    let spotify = SpotifyActions()
     /// DJ de Spotify con voz dentro de la app (WKWebView + SDK en local, solo iOS).
     let spotifyDJ: SpotifyWebDJController?
     /// Sesion de Spotify sonando fuera (Alexa/app), reflejada en el reproductor.
@@ -161,8 +163,8 @@ final class AppModel {
         self.spotifyAuth = spotifyAuth
         let spotifyAPI = SpotifyAPIClient(auth: spotifyAuth)
         self.spotifyAPI = spotifyAPI
-        self.spotifyPlayback = SpotifyPlayback(api: spotifyAPI, music: music)
-        self.spotifyCatalogue = SpotifyCatalogue(api: spotifyAPI)
+        self.spotifyPlayback = SpotifyPlayback(api: spotifyAPI, music: music, directory: directory.appending(path: "Spotify/Matches"))
+        self.spotifyCatalogue = SpotifyCatalogue(api: spotifyAPI, directory: directory.appending(path: "Spotify/Catalogue"))
         settings.onArtworkSettingsChanged = { [weak pl = player] in pl?.refreshAnimatedArtwork() }
         if spotifyAuth.isConnected {
             Task { await spotifyAuth.refreshProfile() }
@@ -261,6 +263,11 @@ final class AppModel {
                 await ImagePipeline.shared.sweepPersisted(keeping: keepHashes)
             }
         }
+        spotifyPlayback.willPlay = { [weak spotifyDJController, weak externalController] in
+            spotifyDJController?.stop()
+            externalController?.stop(pauseDevice: true)
+        }
+        player.onUnplayable = { [spotifyPlayback] song in spotifyPlayback.forget(song) }
         player.onResume = { [weak videos] in videos?.pause() }
         tvSession?.remote.library = library
         tvSession?.onSongStarted = { [library] song in
@@ -334,6 +341,7 @@ final class AppModel {
             guard let image = await ImagePipeline.shared.image(url, pixels: 600) else { return nil }
             return ImagePipeline.nowPlayingArtwork(image)
         }
+        spotify.app = self
         player.animatedArtworkLoader = { @MainActor [weak self] song in
             guard let self else { return AnimatedArtworkPublication(artwork: [:], applePending: false) }
             return await LockScreenAnimatedArt.artwork(for: song, app: self)
@@ -657,6 +665,7 @@ final class AppModel {
     /// The app is leaving the screen: write what is only kept in memory.
     func saveState() {
         player.persistQueueNow()
+        spotifyPlayback.flush()
         library.flush()
         downloads.store.flush()
         Task { await lyrics.flushCache() }
@@ -667,12 +676,12 @@ final class AppModel {
 /// The iPhone's tabs: Home, Library and Search in music mode; Videos, Subscriptions, the
 /// watched list and Search in video mode.
 enum AppTab: Hashable {
-    case home, radio, library, search
+    case home, radio, library, spotify, search
     case videos, subscriptions, watched, videoSearch
 
     var mode: AppSettings.Mode {
         switch self {
-        case .home, .radio, .library, .search: .music
+        case .home, .radio, .library, .spotify, .search: .music
         case .videos, .subscriptions, .watched, .videoSearch: .video
         }
     }
