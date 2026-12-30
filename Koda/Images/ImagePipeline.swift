@@ -84,6 +84,27 @@ actor ImagePipeline {
         return image
     }
 
+    /// La portada tan grande como la haya (YouTube Music las tiene de unos 1400 px), para los
+    /// clips de la Lock Screen. Con datos reducidos o sin red, la que se tenga. Si la canción está
+    /// descargada con una pequeña, la grande la sustituye.
+    func largest(_ artwork: Artwork) async -> PlatformImage? {
+        let canonical = artwork.url(pixels: 720)
+        let file = Self.persistedFile(forCanonical: canonical)
+        let kept = Self.largeSize
+        if let saved = Self.localImage(for: canonical, pixels: kept), max(saved.size.width, saved.size.height) >= 1000 { return saved }
+        var request = URLRequest(url: artwork.url(pixels: kept))
+        request.allowsConstrainedNetworkAccess = false
+        request.timeoutInterval = 15
+        if let (data, response) = try? await session.data(for: request), (response as? HTTPURLResponse)?.statusCode == 200,
+           let image = Self.downsample(data, pixels: kept) {
+            if FileManager.default.fileExists(atPath: file.path) { try? data.write(to: file, options: .atomic) }
+            return image
+        }
+        return await image(canonical, pixels: 720)
+    }
+
+    private static let largeSize = 1440
+
     // MARK: Portada persistida de descargas
 
     /// Donde viven los bytes de la foto de cada cancion descargada (AppSupport/Koda,
@@ -124,7 +145,7 @@ actor ImagePipeline {
         return downsample(data, pixels: pixels)
     }
 
-    /// Descarga y guarda los bytes canonicos (720) de la portada. Idempotente:
+    /// Descarga y guarda la portada en grande, bajo su clave de siempre. Idempotente:
     /// si el fichero ya existe no toca la red (dedupe por album incluido).
     func persist(artwork: Artwork) async -> Bool {
         let canonical = artwork.url(pixels: 720)
@@ -135,8 +156,9 @@ actor ImagePipeline {
         // suspende el actor y sin esto la segunda pasaba el chequeo de fichero).
         let key = canonical.absoluteString
         if let running = persistInFlight[key] { return await running.value }
+        let large = artwork.url(pixels: Self.largeSize)
         let task = Task<Bool, Never> {
-            guard let (data, response) = try? await session.data(from: canonical),
+            guard let (data, response) = try? await session.data(from: large),
                   (response as? HTTPURLResponse)?.statusCode == 200, !data.isEmpty else { return false }
             try? FileManager.default.createDirectory(at: Self.persistedDirectory, withIntermediateDirectories: true)
             do {

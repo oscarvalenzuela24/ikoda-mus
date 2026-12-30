@@ -115,6 +115,49 @@ final class SpotifyActions {
         withSong(track) { app, song in app.downloads.download([song]) }
     }
 
+    // MARK: Dónde suena
+
+    /// Los dispositivos de la cuenta, sin este iPhone.
+    private(set) var devices: [SpotifyDevice] = []
+    private(set) var isMoving = false
+    @ObservationIgnored private var devicesAt = Date.distantPast
+
+    func loadDevices(force: Bool = false) async throws {
+        guard let app, app.spotifyAuth.isConnected, force || Date().timeIntervalSince(devicesAt) > 20 else { return }
+        devicesAt = Date()
+        let found = try await app.spotifyAPI.devices().filter { !SpotifyWebDJController.isThisPhone($0.name) }
+        if found != devices { devices = found }
+    }
+
+    /// Lleva la música a un dispositivo: la canción que suena aquí, si es de Spotify, en su mismo
+    /// segundo; si no, la sesión que Spotify ya tenía.
+    func move(to device: SpotifyDevice) async throws {
+        guard let app, !isMoving else { return }
+        isMoving = true
+        defer { isMoving = false }
+        if !device.isActive, !app.nowPlayingExternalActive, let track = app.spotifyPlayback.spotifyTrackID(for: app.player.current) {
+            try await app.sendToDevice(deviceId: device.id, name: device.name, uris: ["spotify:track:\(track)"],
+                                       positionMs: Int(app.player.position() * 1000))
+        } else {
+            try await app.transferToDevice(deviceId: device.id, name: device.name)
+        }
+        devicesAt = .distantPast
+    }
+
+    /// La música vuelve a este iPhone, al reproductor de mus.
+    func bringHere() {
+        guard let app else { return }
+        if let tv = app.tv, tv.isChosen {
+            tv.bringHere()
+        } else if let device = app.spotifyExternal, device.isActive {
+            device.stop(pauseDevice: true)
+            app.player.resume()
+        } else if let dj = app.spotifyDJ, dj.isActive {
+            dj.stop()
+            app.player.resume()
+        }
+    }
+
     // MARK: Me gusta
 
     func toggleLike(_ track: SpotifyTrack) {

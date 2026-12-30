@@ -342,6 +342,11 @@ final class AppModel {
             return ImagePipeline.nowPlayingArtwork(image)
         }
         spotify.app = self
+        let songStarted = player.onSongStarted
+        player.onSongStarted = { [weak self] song in
+            songStarted?(song)
+            self?.prepareCovers()
+        }
         player.animatedArtworkLoader = { @MainActor [weak self] song in
             guard let self else { return AnimatedArtworkPublication(artwork: [:], applePending: false) }
             return await LockScreenAnimatedArt.artwork(for: song, app: self)
@@ -381,6 +386,17 @@ final class AppModel {
                         persisted += 1
                     }
                 }
+                #if os(iOS)
+                // Las portadas de la Lock Screen de versiones anteriores se rehacen unas pocas
+                // por arranque; mientras, sirven las que ya estaban.
+                try? await Task.sleep(for: .seconds(20))
+                var remade = 0
+                for song in downloadedArtworkSongs where remade < 15 && SmartCropFallback.needsMaking(song) {
+                    guard !SmartCropLoader.isBackgrounded else { return }
+                    await SmartCropFallback.generateForDownload(song)
+                    remade += 1
+                }
+                #endif
             }
         }
         connectAccounts()
@@ -550,6 +566,14 @@ final class AppModel {
         guard player.current != nil || nowPlayingExternalActive else { return }
         requestedPanel = panel
         isNowPlayingPresented = true
+    }
+
+    /// The Lock Screen covers of what plays and what comes next, made while the app is open.
+    func prepareCovers() {
+        #if os(iOS)
+        guard settings.smartArtworkEnabled, remoteSession == nil, let current = player.current else { return }
+        SmartCropFallback.prepare([current] + player.upcoming.prefix(8).map(\.song)) { [downloads] in downloads.state(of: $0) == .downloaded }
+        #endif
     }
 
     /// Lyrics or the queue: beside the page on the Mac (the same one again closes it), in Now

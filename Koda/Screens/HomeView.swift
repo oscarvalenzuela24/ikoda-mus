@@ -350,7 +350,6 @@ struct HomeView: View {
             .animation(.smooth, value: model.state.value == nil)
         }
         .navigationTitle(greeting)
-        .spotifyNotice()
         #if os(iOS)
         .toolbar {
             if app.settings.videoModeEnabled {
@@ -363,10 +362,7 @@ struct HomeView: View {
         #endif
         .refreshable {
             await app.music.clearPageCache()
-            async let homeLoad: Void = load()
-            async let catalogueLoad: Void = app.spotifyAuth.isConnected ? app.spotifyCatalogue.refresh(force: true) : ()
-            _ = await homeLoad
-            _ = await catalogueLoad
+            await load()
         }
         // A snapshot from the last launch shows at once; the fresh Home replaces it in place.
         .task { if model.needsRefresh { await load() } }
@@ -392,10 +388,6 @@ struct HomeView: View {
         }
 
         JumpBackIn()
-
-        if app.spotifyAuth.isConnected {
-            SpotifyShelves()
-        }
 
         if !content.quickPicks.isEmpty {
             SongColumnsShelf(title: content.quickPicksTitle, strapline: content.quickPicks == content.trending ? "Trending now" : "Start with these", songs: content.quickPicks) { index in

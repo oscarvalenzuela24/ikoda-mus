@@ -12,6 +12,24 @@ struct SpotifyHomeView: View {
     private var trimmed: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
+        Group {
+            if app.spotifyAuth.isConnected { connected } else { invitation }
+        }
+        .navigationTitle("Spotify")
+    }
+
+    private var invitation: some View {
+        ContentUnavailableView {
+            Label("Conecta Spotify", systemImage: "waveform.circle")
+        } description: {
+            Text("El DJ con voz, tus altavoces y dispositivos, y tu biblioteca de Spotify. Necesita una cuenta Premium.")
+        } actions: {
+            Button("Conectar") { app.open(.spotifyAccount) }
+                .buttonStyle(.borderedProminent)
+        }
+    }
+
+    private var connected: some View {
         ScrollView {
             if trimmed.isEmpty {
                 home
@@ -19,13 +37,9 @@ struct SpotifyHomeView: View {
                 found
             }
         }
-        .navigationTitle("Spotify")
         .searchable(text: $query, prompt: "Canciones, artistas, álbumes…")
         #if os(iOS)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("Escuchar en", systemImage: "hifispeaker.and.homepod") { showsDevices = true }
-            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Cuenta de Spotify", systemImage: "gearshape") { app.open(.spotifyAccount) }
             }
@@ -33,7 +47,10 @@ struct SpotifyHomeView: View {
         #endif
         .sheet(isPresented: $showsDevices) { SpotifyDevicesSheet().appEnvironment(app) }
         .spotifyNotice()
-        .refreshable { await app.spotifyCatalogue.refresh(force: true) }
+        .refreshable {
+            try? await app.spotify.loadDevices(force: true)
+            await app.spotifyCatalogue.refresh(force: true)
+        }
         .task {
             await app.spotifyCatalogue.refresh()
             app.spotifyPlayback.prepare(app.spotifyCatalogue.recent, limit: 4)
@@ -47,8 +64,9 @@ struct SpotifyHomeView: View {
     private var home: some View {
         let catalogue = app.spotifyCatalogue
         LazyVStack(alignment: .leading, spacing: 30) {
-            SpotifyQuickGrid()
             SpotifyDJCard()
+            SpotifyDevicesShelf { showsDevices = true }
+            SpotifyQuickGrid()
             if !catalogue.recent.isEmpty {
                 SpotifyColumnsShelf(title: "Escuchado recientemente", tracks: unique(catalogue.recent))
             }
@@ -181,6 +199,102 @@ struct SpotifyQuickGrid: View {
     }
 }
 
+/// Dónde puede sonar la música, con lo que suena en cada sitio: un toque la lleva allí.
+struct SpotifyDevicesShelf: View {
+    let showAll: () -> Void
+    @Environment(AppModel.self) private var app
+    @Environment(Player.self) private var player
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        let remote = app.remoteSession
+        VStack(alignment: .leading, spacing: 10) {
+            SectionHeader(title: "Escuchar en")
+                .padding(.horizontal, 20)
+            ScrollView(.horizontal) {
+                HStack(spacing: 10) {
+                    card("Este iPhone", icon: "iphone", playing: remote == nil ? here : nil) {
+                        if remote != nil {
+                            app.spotify.bringHere()
+                        } else if player.current != nil || app.spotifyDJ?.isActive == true {
+                            app.isNowPlayingPresented = true
+                        }
+                    }
+                    if let tv = app.tv, tv.isChosen {
+                        card(tv.deviceName, icon: "tv", playing: tv.stateTitle.isEmpty ? "Conectada" : tv.stateTitle, action: showAll)
+                    }
+                    // El que suena puede no estar todavía en la lista de Spotify.
+                    if let speaker, !app.spotify.devices.contains(where: { $0.id == speaker.deviceId }) {
+                        card(speaker.deviceName, icon: "hifispeaker.fill", playing: speaker.stateTitle) { app.isNowPlayingPresented = true }
+                    }
+                    ForEach(app.spotify.devices) { device in
+                        let isPlaying = speaker?.deviceId == device.id
+                        card(device.name, icon: Self.icon(device.type), playing: isPlaying ? speaker?.stateTitle : nil) {
+                            if isPlaying { app.isNowPlayingPresented = true } else { move(to: device) }
+                        }
+                    }
+                    card("Más", icon: "ellipsis", playing: nil, action: showAll)
+                }
+            }
+            .scrollIndicators(.hidden)
+            .contentMargins(.horizontal, 20, for: .scrollContent)
+            .disabled(app.spotify.isMoving)
+        }
+        // También al volver de Rustify o de la app del altavoz.
+        .task(id: scenePhase) {
+            if scenePhase == .active { try? await app.spotify.loadDevices() }
+        }
+    }
+
+    private var speaker: SpotifyExternalSessionController? { app.spotifyExternal.flatMap { $0.isActive ? $0 : nil } }
+
+    /// Lo que suena en este iPhone: con el reproductor de Spotify o con el de mus.
+    private var here: String {
+        if let dj = app.spotifyDJ, dj.isActive { return dj.stateTitle.isEmpty ? dj.sourceName : dj.stateTitle }
+        return player.current?.title ?? "Listo"
+    }
+
+    private static func icon(_ type: String) -> String {
+        switch type.lowercased() {
+        case "computer": "desktopcomputer"
+        case "smartphone": "iphone"
+        case "tablet": "ipad"
+        case "tv", "castvideo", "stb": "tv"
+        default: "hifispeaker"
+        }
+    }
+
+    private func move(to device: SpotifyDevice) {
+        Task {
+            do { try await app.spotify.move(to: device) } catch { app.spotify.say(error.localizedDescription) }
+        }
+    }
+
+    private func card(_ name: String, icon: String, playing: String?, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 4) {
+                Image(systemName: icon)
+                    .font(.scaled(.title3))
+                    .foregroundStyle(playing == nil ? Color.secondary : Color.accentColor)
+                    .frame(height: 26)
+                Text(name)
+                    .font(.scaled(.subheadline).weight(.semibold))
+                    .lineLimit(1)
+                Text(playing ?? " ")
+                    .font(.scaled(.caption))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .frame(width: 128, alignment: .leading)
+            .padding(12)
+            .background(.quaternary, in: .rect(cornerRadius: 16, style: .continuous))
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+    }
+}
+
 /// Todo lo guardado en Spotify.
 struct SpotifyLibraryView: View {
     private enum Kind: String, CaseIterable, Identifiable {
@@ -249,7 +363,6 @@ struct SpotifyLibraryView: View {
 struct SpotifyDJCard: View {
     @Environment(AppModel.self) private var app
     @Environment(Player.self) private var player
-    @State private var devices: [SpotifyDevice] = []
     @State private var isStartingSongs = false
 
     /// Con una tele elegida, el DJ suena en ella, como todo lo demás.
@@ -286,12 +399,7 @@ struct SpotifyDJCard: View {
         .padding(14)
         .background(.quaternary, in: .rect(cornerRadius: 20, style: .continuous))
         .padding(.horizontal, 20)
-        .task {
-            // El reproductor de Spotify queda cargado: así el primer toque ya suena, y Rustify ve
-            // este iPhone en su lista de dispositivos.
-            dj?.preload()
-            devices = ((try? await app.spotifyAPI.devices()) ?? []).filter { !SpotifyWebDJController.isThisPhone($0.name) }
-        }
+        .task { dj?.preload() }
     }
 
     private var cover: some View {
@@ -331,7 +439,7 @@ struct SpotifyDJCard: View {
             Button("Detener el DJ", systemImage: "stop.fill") { dj?.stop() }
         }
         Button("Solo canciones, sin voz", systemImage: "music.note.list") { startSongs() }
-        ForEach(devices) { device in
+        ForEach(app.spotify.devices) { device in
             Button("DJ en \(device.name)", systemImage: "hifispeaker") {
                 Task {
                     do { try await app.playDJOnDevice(device) } catch { app.spotify.say(error.localizedDescription) }
@@ -363,40 +471,5 @@ struct SpotifyDJCard: View {
                 app.spotify.say(error.localizedDescription)
             }
         }
-    }
-}
-
-/// Spotify en el Home de mus: el DJ, sus playlists y Me gusta.
-struct SpotifyShelves: View {
-    @Environment(AppModel.self) private var app
-
-    var body: some View {
-        let catalogue = app.spotifyCatalogue
-        VStack(alignment: .leading, spacing: 30) {
-            SpotifyDJCard()
-            if !catalogue.playlists.isEmpty {
-                ShelfView(title: "Tus playlists de Spotify", seeAll: .spotifyLibrary) {
-                    ForEach(catalogue.playlists.prefix(20)) { SpotifyPlaylistCard(playlist: $0, width: 140) }
-                }
-            } else if !catalogue.isLoaded {
-                ShelfView(title: "Tus playlists de Spotify") {
-                    ForEach(0..<4, id: \.self) { _ in CoverCard(artwork: nil, title: "Playlist", subtitle: "Spotify", width: 140) }
-                }
-                .loadingPlaceholder()
-            }
-            if !catalogue.liked.isEmpty {
-                ShelfView(title: "Me gusta de Spotify", seeAll: .spotifyLiked) {
-                    let liked = catalogue.liked
-                    ForEach(Array(liked.prefix(20).enumerated()), id: \.offset) { index, track in
-                        Button { app.spotify.play(liked, at: index) } label: {
-                            CoverCard(artwork: track.artwork, title: track.title, subtitle: track.artistLine, width: 140)
-                        }
-                        .buttonStyle(.plain)
-                        .contextMenu { SpotifyTrackMenu(track: track) }
-                    }
-                }
-            }
-        }
-        .task { await catalogue.refresh() }
     }
 }

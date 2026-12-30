@@ -170,7 +170,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Spotify")
                 } footer: {
-                    Text("Conecta tu cuenta Premium y aparecerá la pestaña Spotify, con tus playlists, Me gusta, la búsqueda y el DJ.")
+                    Text("La cuenta Premium de la pestaña Spotify: el DJ, tus dispositivos y tu biblioteca de allí.")
                 }
 
                 Section {

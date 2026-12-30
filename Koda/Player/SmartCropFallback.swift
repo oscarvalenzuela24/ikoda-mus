@@ -34,210 +34,121 @@ enum SmartCropFallback {
     /// Both homes, persistent first: serving checks everywhere, writing picks one.
     nonisolated private static var allDirectories: [URL] { [persistentDirectory, directory] }
 
-    private struct Made {
-        var square: URL?
-        var tall: URL?
-        var hash: String
-        var image: UIImage
-    }
-
-    /// El clip YA en disco para la forma pedida, sin pedir la fuente ni generar:
-    /// si existe, la Lock Screen lo sirve tal cual (aunque la 720 ya no este en
-    /// URLCache). Ojo §82.15: el tall provisional (`.nv`) TAMBIEN se sirve en
-    /// segundo plano — es el estado normal tras generar en background y el
-    /// loader lo devuelve igual; tratarlo como ausente devolvia tall=nil con
-    /// preview extendida y el sistema caia al cuadrado con blur. En primer
-    /// plano el provisional NO se cortocircuita: manda el flujo de generacion
-    /// que lo finaliza con Vision completo (diseño `.nv` de mus). El rescate
-    /// es POR FORMA: si falta la de ESA forma, manda la generacion de siempre.
-    private static func existingClipFile(for shape: MotionArtwork.Shape, hash: String, allowProvisional: Bool) -> URL? {
-        let fm = FileManager.default
-        // §82.34: both homes are searched (persistent first) — a clip kept when the
-        // song was downloaded serves anywhere; per-directory rules unchanged.
-        for dir in allDirectories {
-            func exists(_ name: String) -> Bool { fm.fileExists(atPath: dir.appendingPathComponent(name).path) }
-            switch shape {
-            case .tall:
-                let anyTall = exists("art-\(hash)_3x4v16b.mp4")
-                    ? dir.appendingPathComponent("art-\(hash)_3x4v16b.mp4")
-                    : exists("art-\(hash)_3x4v16a.mp4") ? dir.appendingPathComponent("art-\(hash)_3x4v16a.mp4") : nil
-                guard let anyTall else { continue }
-                let isFinal = !exists("art-\(hash)_3x4v16a.nv")
-                if isFinal || allowProvisional { return anyTall }
-            default:
-                if exists("art-\(hash)_1x1v3.mp4") { return dir.appendingPathComponent("art-\(hash)_1x1v3.mp4") }
-            }
+    /// The clip on disk for a shape, wherever it is kept; its date is touched, since the 400 MB
+    /// trim goes by last use. With the app open one decided without Vision doesn't count: asking
+    /// for it makes the final one.
+    nonisolated private static func kept(_ shape: MotionArtwork.Shape, hash: String, allowProvisional: Bool) -> URL? {
+        let name = shape == .tall ? SmartCropFiles.tall(hash) : SmartCropFiles.square(hash)
+        for directory in allDirectories {
+            let file = directory.appendingPathComponent(name)
+            guard exists(file) else { continue }
+            if shape == .tall, !allowProvisional, exists(directory.appendingPathComponent(SmartCropFiles.provisional(hash))) { continue }
+            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
+            return file
         }
         return nil
     }
 
-    /// Sirve el clip tocando su fecha de uso: la poda de 400 MB es por ultimo
-    /// uso, no por generacion (sin esto podia borrar el que suena ahora).
-    private static func existingClipFileTouched(for shape: MotionArtwork.Shape, hash: String, allowProvisional: Bool) -> URL? {
-        guard let file = existingClipFile(for: shape, hash: hash, allowProvisional: allowProvisional) else { return nil }
-        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
-        return file
+    /// A clip made by an earlier version: shown until the new one can be made (offline, say).
+    nonisolated private static func legacy(_ shape: MotionArtwork.Shape, hash: String) -> URL? {
+        let name = shape == .tall ? SmartCropFiles.legacyTall(hash) : SmartCropFiles.legacySquare(hash)
+        return allDirectories.map { $0.appendingPathComponent(name) }.first(where: exists)
     }
 
-    private static func clips(for song: Song, allowBackground: Bool = false, shape: MotionArtwork.Shape? = nil, persist: Bool = false) async -> Made? {
-        guard !song.isVideo, let artwork = song.artwork else { return nil }
-        let url = artwork.url(pixels: 720)
-        let hash = SmartCropLoader.hash(for: url)
-        guard let image = await ImagePipeline.shared.image(url, pixels: 720) else { return nil }
-        let made = await SmartCropLoader.makeClips(image: image, hash: hash, directory: storageDirectory(persist: persist), allowBackground: allowBackground, shape: shape)
-        guard made.square != nil || made.tall != nil else { return nil }
-        return Made(square: made.square, tall: made.tall, hash: hash, image: image)
+    nonisolated private static func exists(_ file: URL) -> Bool { FileManager.default.fileExists(atPath: file.path) }
+
+    nonisolated private static func coverHash(of artwork: Artwork) -> String { SmartCropLoader.hash(for: artwork.url(pixels: 720)) }
+
+    /// Makes the clips (`shape` nil = both) from the largest cover there is.
+    nonisolated private static func make(for song: Song, shape: MotionArtwork.Shape?, persist: Bool) async {
+        guard !song.isVideo, let artwork = song.artwork, let image = await ImagePipeline.shared.largest(artwork) else { return }
+        _ = await SmartCropLoader.makeClips(image: image, hash: coverHash(of: artwork), directory: storageDirectory(persist: persist),
+                                            allowBackground: true, shape: shape)
     }
 
-    /// Genera y guarda los clips de una cancion RECIEN DESCARGADA (§82.34): la
-    /// portada extendida queda persistente para la Lock Screen offline. Lo llama
-    /// el hook de descarga; sin portada no hace nada.
+    /// Una cancion RECIEN DESCARGADA (§82.34): su portada queda persistente para la Lock Screen
+    /// offline. Lo llama el hook de descarga.
     static func generateForDownload(_ song: Song) async {
-        _ = await clips(for: song, allowBackground: false, shape: nil, persist: true)
+        await make(for: song, shape: nil, persist: true)
     }
 
-    /// El fichero del clip para la forma pedida (exacta, sin cruzar formas):
-    /// primero el que ya este en disco para esa forma; si falta, generacion de
-    /// siempre; y si aun asi no sale (sin fuente ni red), lo que haya en disco
-    /// en ese momento antes que un nil que cambie la preview a blur.
-    static func clipFile(for song: Song, shape: MotionArtwork.Shape, allowBackground: Bool = false, persist: Bool = false) async -> URL? {
-        guard !song.isVideo, let artwork = song.artwork else { return nil }
-        let hash = SmartCropLoader.hash(for: artwork.url(pixels: 720))
-        if let existing = existingClipFileTouched(for: shape, hash: hash, allowProvisional: SmartCropLoader.isBackgrounded) { return existing }
-        guard let made = await clips(for: song, allowBackground: allowBackground, shape: shape, persist: persist) else {
-            // Generar fallo (sin fuente/red): lo que haya en disco, provisional
-            // incluido, antes que un nil que cambie la preview a blur.
-            return existingClipFileTouched(for: shape, hash: hash, allowProvisional: true)
-        }
-        let chosen = shape == .tall ? made.tall : made.square
-        return chosen ?? existingClipFileTouched(for: shape, hash: hash, allowProvisional: true)
+    /// Whether a downloaded song's clips are still an earlier version's, or were never made.
+    nonisolated static func needsMaking(_ song: Song) -> Bool {
+        guard !song.isVideo, let artwork = song.artwork else { return false }
+        return kept(.tall, hash: coverHash(of: artwork), allowProvisional: false) == nil
     }
 
-    /// Los `MPMediaItemAnimatedArtwork` del Lock Screen, PEREZOSOS como los de
-    /// Apple: registrarlos no genera nada; el sistema pide la preview y el
-    /// fichero solo cuando va a mostrarlos. Antes, cada cambio de cancion
-    /// pagaba Vision+codificacion aunque nadie mirara el bloqueo: bateria.
-    /// Si pide en segundo plano, el motor decide provisional (ambiental) y lo
-    /// reevalua en primer plano con la marca .nv.
-    static func lockArtwork(for song: Song, persist: Bool = false) -> [String: MPMediaItemAnimatedArtwork] {
-        guard !song.isVideo, let artwork = song.artwork else { return [:] }
-        let hash = SmartCropLoader.hash(for: artwork.url(pixels: 720))
-        // Finalizar el provisional ambiental en primer plano al registrar (con
-        // fuente local, sin red): sin esto el _a con blur se servia para siempre
-        // si el unico pedido era el de la Lock en segundo plano. En segundo
-        // plano no se toca (el motor sigue provisional a proposito); el sistema
-        // seguira pidiendo los handlers y ahi manda la generacion normal.
-        if !SmartCropLoader.isBackgrounded {
-            let fm = FileManager.default
-            let dir = storageDirectory(persist: persist)
-            let hasProvisional = fm.fileExists(atPath: dir.appendingPathComponent("art-\(hash)_3x4v16a.nv").path)
-                && (fm.fileExists(atPath: dir.appendingPathComponent("art-\(hash)_3x4v16a.mp4").path)
-                    || fm.fileExists(atPath: dir.appendingPathComponent("art-\(hash)_3x4v16b.mp4").path))
-            if hasProvisional {
-                // Sin exigir fuente persistida: clips() obtiene la imagen igual
-                // (local primero, red despues) — la red esta disponible en
-                // primer plano, y exigir persistida dejaba canciones solo en
-                // streaming atrapadas en el ambiental para siempre.
-                Task.detached(priority: .utility) {
-                    _ = await clips(for: song, allowBackground: false, shape: .tall, persist: persist)
-                }
+    private static var preparing: Task<Void, Never>?
+
+    /// The covers of the songs that come next, decided while the app is open: Vision doesn't run
+    /// with the phone locked, which is just when they show.
+    static func prepare(_ songs: [Song], isDownloaded: @escaping @MainActor (Song) -> Bool) {
+        preparing?.cancel()
+        guard !SmartCropLoader.isBackgrounded, !songs.isEmpty else { return }
+        preparing = Task(priority: .utility) {
+            // Skipping through songs prepares only where it stops.
+            try? await Task.sleep(for: .seconds(1.5))
+            for song in songs {
+                guard !Task.isCancelled, !SmartCropLoader.isBackgrounded else { return }
+                if needsMaking(song) { await make(for: song, shape: .tall, persist: isDownloaded(song)) }
             }
         }
+    }
+
+    /// The clip for exactly this shape: the one on disk, else made now, else whatever there is
+    /// rather than nil, which turns the Lock Screen into a blurred square.
+    nonisolated private static func clipFile(for song: Song, shape: MotionArtwork.Shape, persist: Bool) async -> URL? {
+        guard !song.isVideo, let artwork = song.artwork else { return nil }
+        let hash = coverHash(of: artwork)
+        if let file = kept(shape, hash: hash, allowProvisional: SmartCropLoader.isBackgrounded) { return file }
+        await make(for: song, shape: shape, persist: persist)
+        return kept(shape, hash: hash, allowProvisional: true) ?? legacy(shape, hash: hash)
+    }
+
+    /// Los `MPMediaItemAnimatedArtwork` del Lock Screen, PEREZOSOS como los de Apple: el sistema
+    /// pide la preview y el fichero solo cuando va a mostrarlos.
+    static func lockArtwork(for song: Song, persist: Bool = false) -> [String: MPMediaItemAnimatedArtwork] {
+        guard !song.isVideo, let artwork = song.artwork else { return [:] }
+        let hash = coverHash(of: artwork)
         return [
-            MPNowPlayingInfoProperty1x1AnimatedArtwork: makeLazy(id: "smartcrop-\(hash)-square-\(assetStamp(hash: hash, shape: .square))", song: song, shape: .square, hash: hash, persist: persist),
-            MPNowPlayingInfoProperty3x4AnimatedArtwork: makeLazy(id: "smartcrop-\(hash)-tall-\(assetStamp(hash: hash, shape: .tall))", song: song, shape: .tall, hash: hash, persist: persist),
+            MPNowPlayingInfoProperty1x1AnimatedArtwork: makeLazy(id: "smartcrop-\(hash)-square-\(assetStamp(hash: hash, shape: .square))", song: song, shape: .square, persist: persist),
+            MPNowPlayingInfoProperty3x4AnimatedArtwork: makeLazy(id: "smartcrop-\(hash)-tall-\(assetStamp(hash: hash, shape: .tall))", song: song, shape: .tall, persist: persist),
         ]
     }
 
-    /// Sello del clip en disco para el artworkID (§82.32, como Apple): el sistema
-    /// solo re-pregunta cuando el ID cambia; provisional→final cambia el nombre
-    /// (_a→_b) y por tanto el sello. Sin clip todavia, "none" (cambia al generarse).
+    /// Sello del clip en disco para el artworkID (§82.32, como Apple): el sistema solo re-pregunta
+    /// cuando el ID cambia. Sin clip todavia, "none".
     private static func assetStamp(hash: String, shape: MotionArtwork.Shape) -> String {
-        let names: [String] = shape == .tall
-            ? ["art-\(hash)_3x4v16b.mp4", "art-\(hash)_3x4v16a.mp4"]
-            : ["art-\(hash)_1x1v3.mp4"]
-        for dir in allDirectories {
-            for name in names {
-                let file = dir.appendingPathComponent(name)
-                if let values = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]) {
-                    return "\(name)-\(values.fileSize ?? 0)x\(Int(values.contentModificationDate?.timeIntervalSince1970 ?? 0))"
-                }
-            }
+        let name = shape == .tall ? SmartCropFiles.tall(hash) : SmartCropFiles.square(hash)
+        for directory in allDirectories {
+            let file = directory.appendingPathComponent(name)
+            guard let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize else { continue }
+            let isProvisional = shape == .tall && exists(directory.appendingPathComponent(SmartCropFiles.provisional(hash)))
+            return "v17-\(size)\(isProvisional ? "p" : "")"
         }
         return "none"
     }
 
-    nonisolated private static func previewImage(for song: Song, shape: MotionArtwork.Shape, hash: String, persist: Bool = false) async -> UIImage? {
-        let dir = storageDirectory(persist: persist)
-        guard let url = song.artwork?.url(pixels: 720) else { return nil }
-        if shape == .tall {
-            let fm = FileManager.default
-            // §82.34: existente en cualquier directorio sirve; se genera solo en el elegido.
-            let existsMP4 = { (name: String) in allDirectories.contains { fm.fileExists(atPath: $0.appendingPathComponent(name).path) } }
-            let tallMP4 = existsMP4("art-\(hash)_3x4v16b.mp4") || existsMP4("art-\(hash)_3x4v16a.mp4")
-            let marker = existsMP4("art-\(hash)_3x4v16a.nv")
-            func existingJPEG() -> UIImage? {
-                for searchDir in allDirectories {
-                    for suffix in ["b", "a"] {
-                        let jpeg = searchDir.appendingPathComponent("art-\(hash)_tall16\(suffix).jpg")
-                        if let data = try? Data(contentsOf: jpeg), let image = UIImage(data: data) { return image }
-                    }
-                }
-                return nil
-            }
-            // Clip final en disco: su JPEG es la preview exacta (misma geometria, sin cambio despues).
-            if tallMP4 && !marker, let img = existingJPEG() { return img }
-            // Fuente obtenible (local persistida o red): generar el JPEG del clip
-            // con la decision de ahora (provisional en bg, final en fg). Asi la
-            // preview ya es el extendido que servira el video: nada de enseñar
-            // un recorte central y cambiar a uno mas corto al llegar el clip.
-            // OJO: en SEGUNDO plano ese JPEG ambient es solo el primer fotograma
-            // de un clip que en primer plano se finalizara recortado — la preview
-            // puede cambiar de geometria al finalizar (inherente: sin Vision en
-            // background no se puede saber el recorte final).
-            let source = await ImagePipeline.shared.image(url, pixels: 720)
-            if let source,
-               let jpegURL = await SmartCropLoader.tallJPEG(image: source, hash: hash, directory: dir, allowBackground: true),
-               let data = try? Data(contentsOf: jpegURL), let img = UIImage(data: data) {
-                return img
-            }
-            // Sin fuente generable: lo provisional en disco (el handler de video lo sirve de respaldo).
-            if tallMP4, let img = existingJPEG() { return img }
-            if let source, let cg = source.cgImage {
-                // Ultimo recurso: recorte central 3:4.
-                let cropWidth = min(cg.width, Int(Double(cg.height) * 3.0 / 4.0))
-                guard cropWidth > 0, cropWidth < cg.width,
-                      let cropped = cg.cropping(to: CGRect(x: (cg.width - cropWidth) / 2, y: 0, width: cropWidth, height: cg.height)) else { return source }
-                return UIImage(cgImage: cropped)
-            }
-            return nil
+    nonisolated private static func previewImage(for song: Song, shape: MotionArtwork.Shape) async -> UIImage? {
+        guard let artwork = song.artwork else { return nil }
+        guard shape == .tall else { return await ImagePipeline.shared.image(artwork.url(pixels: 720), pixels: 720) }
+        let hash = coverHash(of: artwork)
+        // The clip's own frame, so nothing changes when the video arrives.
+        if let clip = kept(.tall, hash: hash, allowProvisional: SmartCropLoader.isBackgrounded),
+           let image = UIImage(contentsOfFile: clip.deletingLastPathComponent().appendingPathComponent(SmartCropFiles.tallPreview(hash)).path) {
+            return image
         }
-        return await ImagePipeline.shared.image(url, pixels: 720)
+        guard let source = await ImagePipeline.shared.largest(artwork) else { return nil }
+        return await SmartCropLoader.tallPreview(image: source) ?? source
     }
 
-    nonisolated private static func makeLazy(id: String, song: Song, shape: MotionArtwork.Shape, hash: String, persist: Bool = false) -> MPMediaItemAnimatedArtwork {
+    nonisolated private static func makeLazy(id: String, song: Song, shape: MotionArtwork.Shape, persist: Bool) -> MPMediaItemAnimatedArtwork {
         MPMediaItemAnimatedArtwork(artworkID: id) { _, completion in
             let reply = Reply(send: completion)
-            Task {
-                reply.send(await previewImage(for: song, shape: shape, hash: hash, persist: persist))
-            }
+            Task { reply.send(await previewImage(for: song, shape: shape)) }
         } videoAssetFileURLRequestHandler: { _, completion in
             let reply = Reply(send: completion)
-            Task {
-                let allowBG = SmartCropLoader.isBackgrounded
-                let file = await clipFile(for: song, shape: shape, allowBackground: allowBG, persist: persist)
-                // Si lo servido era provisional ambiental y ahora estamos en
-                // primer plano, finalizar el recorte real en segundo hilo para
-                // que la proxima vez la Lock ya salga recortada (sin bloquear
-                // esta respuesta, que el sistema ya tiene en pantalla).
-                if !allowBG, shape == .tall, let file,
-                   file.lastPathComponent.contains("_3x4v16a") {
-                    Task.detached(priority: .utility) {
-                        _ = await clipFile(for: song, shape: .tall, allowBackground: false, persist: persist)
-                    }
-                }
-                reply.send(file)
-            }
+            Task { reply.send(await clipFile(for: song, shape: shape, persist: persist)) }
         }
     }
 

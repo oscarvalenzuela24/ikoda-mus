@@ -77,11 +77,9 @@ struct RootView: View {
                         LibraryView().routeDestinations()
                     }
                 }
-                if model.spotifyAuth.isConnected {
-                    Tab("Spotify", systemImage: "waveform.circle.fill", value: AppTab.spotify) {
-                        NavigationStack(path: $spotifyPath) {
-                            SpotifyHomeView().routeDestinations()
-                        }
+                Tab("Spotify", systemImage: "waveform.circle.fill", value: AppTab.spotify) {
+                    NavigationStack(path: $spotifyPath) {
+                        SpotifyHomeView().routeDestinations()
                     }
                 }
                 Tab(value: AppTab.search, role: .search) {
@@ -119,11 +117,14 @@ struct RootView: View {
         .onChange(of: model.settings.mode) { _, mode in
             if model.selectedTab.mode != mode { model.selectedTab = mode == .music ? .home : .videos }
         }
-        // La pestaña se va con la cuenta: no se puede quedar elegida.
-        .onChange(of: model.spotifyAuth.isConnected) { _, connected in
-            guard !connected else { return }
-            spotifyPath = []
-            if model.selectedTab == .spotify { model.selectedTab = .home }
+        // Sin cuenta la pestaña ofrece conectarla; recién conectada, vuelve a su inicio.
+        .onChange(of: model.spotifyAuth.isConnected) { spotifyPath = [] }
+        // El reproductor de Spotify queda cargado: el DJ arranca al primer toque y Rustify ve este
+        // iPhone sin tener que abrir la pestaña. Después del arranque, que no compita con él.
+        .task(id: model.spotifyAuth.isConnected) {
+            guard model.spotifyAuth.isConnected else { return }
+            try? await Task.sleep(for: .seconds(6))
+            if !Task.isCancelled { model.spotifyDJ?.preload() }
         }
         .tabBarMinimizeBehavior(.onScrollDown)
         // El color por defecto de la app (dock incluido) es el del album que

@@ -50,6 +50,7 @@ struct KodaApp: App {
                 // Arte de Apple pendiente por un fallo transitorio (§82.31): al
                 // volver a primer plano la búsqueda puede funcionar ya.
                 model.player.refreshAnimatedArtworkIfPending()
+                model.prepareCovers()
                 model.accountsBecameActive()
                 // A socket left in the background is usually dead.
                 model.deviceLink.resume()

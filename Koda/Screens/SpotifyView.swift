@@ -94,10 +94,8 @@ struct SpotifyDevicesSheet: View {
     @Environment(AppModel.self) private var app
     @Environment(Player.self) private var player
     @Environment(\.dismiss) private var dismiss
-    @State private var devices: [SpotifyDevice] = []
     @State private var spotifyNow: SpotifyPlaybackState?
     @State private var message: String?
-    @State private var isWorking = false
     @State private var isLoadingDevices = true
 
     private var localTrackId: String? { app.spotifyPlayback.spotifyTrackID(for: player.current) }
@@ -111,15 +109,7 @@ struct SpotifyDevicesSheet: View {
                 }
                 Section {
                     Button {
-                        if let tv = app.tv, tv.isChosen {
-                            tv.bringHere()
-                        } else if let ext {
-                            ext.stop(pauseDevice: true)
-                            player.resume()
-                        } else if let dj = app.spotifyDJ, dj.isActive {
-                            dj.stop()
-                            player.resume()
-                        }
+                        app.spotify.bringHere()
                         dismiss()
                     } label: {
                         deviceRow(icon: "iphone", title: "Este iPhone (mus)",
@@ -192,7 +182,7 @@ struct SpotifyDevicesSheet: View {
 
                 if app.spotifyAuth.isConnected {
                 Section {
-                    if devices.isEmpty {
+                    if app.spotify.devices.isEmpty {
                         if isLoadingDevices {
                             ProgressView().frame(maxWidth: .infinity, alignment: .center)
                         } else {
@@ -200,7 +190,7 @@ struct SpotifyDevicesSheet: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    ForEach(devices) { device in
+                    ForEach(app.spotify.devices) { device in
                         Button {
                             Task { await playThere(device) }
                         } label: {
@@ -210,7 +200,7 @@ struct SpotifyDevicesSheet: View {
                                       badge: device.isActive ? "ACTIVO" : nil)
                         }
                         .buttonStyle(.plain)
-                        .disabled(isWorking)
+                        .disabled(app.spotify.isMoving)
                     }
                 } header: {
                     Text("Dispositivos Spotify (Alexa / Connect)")
@@ -252,7 +242,7 @@ struct SpotifyDevicesSheet: View {
             // El dispositivo SDK del DJ no es fila: ya tiene la suya arriba
             // ("Este iPhone (DJ...)"); tocarlo aquí transferia y el pause async
             // de stop() podia pausar la sesión recien adoptada.
-            devices = try await app.spotifyAPI.devices().filter { !SpotifyWebDJController.isThisPhone($0.name) }
+            try await app.spotify.loadDevices(force: true)
         } catch {
             message = error.localizedDescription
         }
@@ -262,18 +252,8 @@ struct SpotifyDevicesSheet: View {
     }
 
     private func playThere(_ device: SpotifyDevice) async {
-        isWorking = true
-        defer { isWorking = false }
         do {
-            if device.isActive || localTrackId == nil {
-                // La sesión de Spotify continua en ese dispositivo (mus).
-                try await app.transferToDevice(deviceId: device.id, name: device.name)
-            } else if let trackId = localTrackId {
-                // Esta canción concreta, en su posicion.
-                try await app.sendToDevice(deviceId: device.id, name: device.name,
-                                           uris: ["spotify:track:\(trackId)"],
-                                           positionMs: Int(player.position() * 1000))
-            }
+            try await app.spotify.move(to: device)
             dismiss()
         } catch {
             message = error.localizedDescription

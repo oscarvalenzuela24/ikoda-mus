@@ -12,7 +12,7 @@ import Vision
 /// One analysis for every output of an album cover (JPEG, video, Lock Screen preview).
 /// This type deliberately does not use a UI preference to decide whether cropping is safe.
 enum ArtworkHybridV12 {
-    static let revision = 16
+    static let revision = 17
 
     struct Decision {
         let useCrop: Bool
@@ -30,6 +30,9 @@ enum ArtworkHybridV12 {
         let provisional: Bool
         /// Tiempos por etapa de esta llamada (solo diagnóstico; no se persiste).
         let stats: String
+        /// La portada va entera, con su propio color en lo que falta: la parte que va arriba.
+        /// Nil = se recorta.
+        let fillTopShare: CGFloat?
 
         init(
             useCrop: Bool,
@@ -43,7 +46,8 @@ enum ArtworkHybridV12 {
             topSafeFadeFrac: CGFloat = 0.32,
             hasTopTextOrFace: Bool = false,
             provisional: Bool = false,
-            stats: String = ""
+            stats: String = "",
+            fillTopShare: CGFloat? = nil
         ) {
             self.useCrop = useCrop
             self.offX = offX
@@ -57,6 +61,7 @@ enum ArtworkHybridV12 {
             self.hasTopTextOrFace = hasTopTextOrFace
             self.provisional = provisional
             self.stats = stats
+            self.fillTopShare = fillTopShare
         }
     }
 
@@ -167,6 +172,7 @@ enum ArtworkHybridV12 {
             var reason: String
             var topSafeFadeFrac: Double
             var hasTopTextOrFace: Bool
+            var fillTopShare: Double?
 
             init(_ d: Decision) {
                 useCrop = d.useCrop
@@ -177,6 +183,7 @@ enum ArtworkHybridV12 {
                 reason = d.reason
                 topSafeFadeFrac = Double(d.topSafeFadeFrac)
                 hasTopTextOrFace = d.hasTopTextOrFace
+                fillTopShare = d.fillTopShare.map(Double.init)
             }
 
             var decision: Decision {
@@ -186,7 +193,8 @@ enum ArtworkHybridV12 {
                     anchorX: CGFloat(anchorX), anchorY: CGFloat(anchorY),
                     zoom: CGFloat(zoom), confidence: confidence, reason: reason,
                     topSafeFadeFrac: CGFloat(topSafeFadeFrac),
-                    hasTopTextOrFace: hasTopTextOrFace
+                    hasTopTextOrFace: hasTopTextOrFace,
+                    fillTopShare: fillTopShare.map { CGFloat($0) }
                 )
             }
         }
@@ -301,8 +309,9 @@ enum ArtworkHybridV12 {
         // Barras que tocan el tope de búsqueda no son barras: es un fondo liso grande.
         let vertical = top >= minBarV && bottom >= minBarV && top < maxV && bottom < maxV && symmetric(top, bottom)
         let horizontal = left >= minBarH && right >= minBarH && left < maxH && right < maxH && symmetric(left, right)
-        // Ninguna, o barras en ambos ejes (marco): no tocar (el marco lo gestiona `isFramed`).
-        guard vertical != horizontal else { return image }
+        // Ninguna, o barras en ambos ejes: un marco. El fino se quita; el ancho es del diseño y
+        // crece con la portada (`SmartCropFill`).
+        guard vertical != horizontal else { return withoutThinFrame(image, ras) }
 
         func lum(_ x: Int, _ y: Int) -> Float { ras.luminance[y * rw + x] }
 
@@ -413,14 +422,14 @@ enum ArtworkHybridV12 {
         let cropWidth = min(sourceWidth, sourceHeight * safeAspect)
         let cropHeight = min(sourceHeight, sourceWidth / safeAspect)
         let centered = Decision(
-            useCrop: false,
+            useCrop: true,
             offX: max(0, (sourceWidth - cropWidth) * 0.5),
             offY: max(0, (sourceHeight - cropHeight) * 0.5),
             anchorX: 0.5,
             anchorY: 0.5,
             zoom: 1,
             confidence: 0,
-            reason: "ambient-fallback"
+            reason: "centered"
         )
 
         // No crop is required when the source already matches the destination.
@@ -429,14 +438,6 @@ enum ArtworkHybridV12 {
                 useCrop: true, offX: 0, offY: 0,
                 anchorX: 0.5, anchorY: 0.5, zoom: 1,
                 confidence: 1, reason: "aspect-already-matches"
-            )
-        }
-
-        guard allowVision else {
-            return Decision(
-                useCrop: false, offX: centered.offX, offY: centered.offY,
-                anchorX: 0.5, anchorY: 0.5, zoom: 1,
-                confidence: 0, reason: "background-vision-skipped", provisional: true
             )
         }
 
@@ -454,7 +455,7 @@ enum ArtworkHybridV12 {
         }
         guard let raster = makeRaster(image, width: mapWidth, height: mapHeight) else {
             return Decision(
-                useCrop: false, offX: centered.offX, offY: centered.offY,
+                useCrop: true, offX: centered.offX, offY: centered.offY,
                 anchorX: 0.5, anchorY: 0.5, zoom: 1,
                 confidence: 0, reason: "raster-unavailable", provisional: true
             )
@@ -492,28 +493,13 @@ enum ArtworkHybridV12 {
             return d
         }
 
-        // Portada con marco liso en los 4 lados (polaroid, borde blanco/negro de diseño):
-        // recorte CENTRADO a pantalla completa (pedido en dispositivo): el marco
-        // se recorta parejo; nunca el canvas ambiental con blur.
-        if isFramed(raster) {
+        // Fondo de un solo color: la portada entera, con más de ese color. Solo cuando lo que
+        // falta va arriba y abajo.
+        if sourceAspect > safeAspect, let share = SmartCropFill.topShare(for: image) {
             return store(Decision(
-                useCrop: true,
-                offX: Self.centeredCrop(sourceWidth: sourceWidth, sourceHeight: sourceHeight, targetAspect: safeAspect).offX,
-                offY: Self.centeredCrop(sourceWidth: sourceWidth, sourceHeight: sourceHeight, targetAspect: safeAspect).offY,
+                useCrop: true, offX: centered.offX, offY: centered.offY,
                 anchorX: 0.5, anchorY: 0.5, zoom: 1,
-                confidence: 1, reason: "framed-cover"
-            ))
-        }
-
-        // Fuente de baja resolución: un full-bleed la amplía ~1.33× más que la extensión;
-        // se prefiere la portada entera (más nítida) sobre el recorte.
-        if min(sourceWidth, sourceHeight) < 420 {
-            return store(Decision(
-                useCrop: true,
-                offX: Self.centeredCrop(sourceWidth: sourceWidth, sourceHeight: sourceHeight, targetAspect: safeAspect).offX,
-                offY: Self.centeredCrop(sourceWidth: sourceWidth, sourceHeight: sourceHeight, targetAspect: safeAspect).offY,
-                anchorX: 0.5, anchorY: 0.5, zoom: 1,
-                confidence: 1, reason: "low-resolution"
+                confidence: 1, reason: "solid-fill", fillTopShare: share
             ))
         }
 
@@ -543,23 +529,27 @@ enum ArtworkHybridV12 {
 
         lap("struct")
 
-        // Sin decisión previa y con térmica seria/ahorro de energía: ambiental provisional,
-        // sin Vision y sin guardarla (la próxima reproducción en frío la decide bien).
+        // Sin Vision (pantalla bloqueada, iPhone caliente): la mejor ventana según lo que se ve en
+        // la imagen, como provisional; la próxima vez con la app abierta se decide bien.
         let process = ProcessInfo.processInfo
-        if process.thermalState == .serious || process.thermalState == .critical || process.isLowPowerModeEnabled {
+        func withoutVision(_ reason: String) -> Decision {
+            let grid = Grid(mapWidth: mapWidth, mapHeight: mapHeight, winWidth: winWidth, winHeight: winHeight, slackX: slackX, slackY: slackY)
+            let map = smooth(buildImportanceMap(raster, saliency: []), width: mapWidth, height: mapHeight)
+            let veto = structure?.guardVetoes(mapWidth: mapWidth, mapHeight: mapHeight)
+            let window = searchWindow(map, regions: [], visionConfidence: 0, guardVeto: veto, dominantFace: nil, grid: grid)?.leastDamage
             return Decision(
-                useCrop: false, offX: centered.offX, offY: centered.offY,
+                useCrop: true,
+                offX: window.map { CGFloat($0.x) / CGFloat(mapWidth) * sourceWidth } ?? centered.offX,
+                offY: window.map { CGFloat($0.y) / CGFloat(mapHeight) * sourceHeight } ?? centered.offY,
                 anchorX: 0.5, anchorY: 0.5, zoom: 1,
-                confidence: 0, reason: "thermal-provisional", provisional: true
+                confidence: 0, reason: reason, provisional: true
             )
         }
+        if !allowVision { return withoutVision("background") }
+        if process.thermalState == .serious || process.thermalState == .critical { return withoutVision("thermal") }
 
         func cancelled() -> Decision {
-            Decision(
-                useCrop: false, offX: centered.offX, offY: centered.offY,
-                anchorX: 0.5, anchorY: 0.5, zoom: 1,
-                confidence: 0, reason: "cancelled", provisional: true
-            )
+            withoutVision("cancelled")
         }
         if shouldCancel?() == true { return cancelled() }
 
@@ -574,11 +564,7 @@ enum ArtworkHybridV12 {
         }
         guard let vision = runVision(image, mapWidth: mapWidth, mapHeight: mapHeight, shouldCancel: shouldCancel) else {
             // Fallo real de Vision (transitorio): no se cachea.
-            return Decision(
-                useCrop: false, offX: centered.offX, offY: centered.offY,
-                anchorX: 0.5, anchorY: 0.5, zoom: 1,
-                confidence: 0, reason: "vision-unavailable", provisional: true
-            )
+            return withoutVision("vision-unavailable")
         }
 
         lap("vision")
@@ -616,13 +602,9 @@ enum ArtworkHybridV12 {
         var regions = vision.regions
         let guardVeto = structure?.guardVetoes(mapWidth: mapWidth, mapHeight: mapHeight)
 
-        func rejected(_ reason: String, _ regs: [Region], provisional: Bool = false) -> Decision {
-            // CORTE SEGURO (pedido en dispositivo): Smart Crop SIEMPRE recorta a
-            // 3:4. Si la ventana conjunta no paso la verificacion (caras/texto en
-            // las franjas), el respaldo es el recorte CENTRADO, no el canvas
-            // ambiental con blur arriba/abajo. Las regiones siguen calculando el
-            // fade superior seguro para la variante ambiental (mus §69), pero el
-            // recorte centrado manda como final (y se persiste como tal).
+        func rejected(_ reason: String, _ regs: [Region], window: Candidate?, provisional: Bool = false) -> Decision {
+            // Smart Crop SIEMPRE recorta a 3:4 (pedido en dispositivo). Si ninguna ventana lo
+            // conserva todo, manda la que menos estropea: las caras primero, luego el texto.
             // Margen superior libre de regiones críticas (coordenadas Vision: y=1 arriba).
             let criticalTopMaxY = regs
                 .filter { ($0.kind.isCritical || $0.kind == .minorText) && $0.rect.maxY > 0.62 }
@@ -638,10 +620,10 @@ enum ArtworkHybridV12 {
                 topSafeFadeFrac = 0.32
                 hasTopTextOrFace = false
             }
-            let centeredCrop = Self.centeredCrop(sourceWidth: sourceWidth, sourceHeight: sourceHeight, targetAspect: safeAspect)
             return store(Decision(
                 useCrop: true,
-                offX: centeredCrop.offX, offY: centeredCrop.offY,
+                offX: window.map { CGFloat($0.x) / CGFloat(mapWidth) * sourceWidth } ?? centered.offX,
+                offY: window.map { CGFloat($0.y) / CGFloat(mapHeight) * sourceHeight } ?? centered.offY,
                 anchorX: 0.5, anchorY: 0.5, zoom: 1,
                 confidence: vision.confidence,
                 reason: reason,
@@ -654,15 +636,17 @@ enum ArtworkHybridV12 {
 
         // Buscar → verificar lo que se cortaría → (si Vision halla algo nuevo en las
         // franjas eliminadas) añadirlo y buscar otra vez. Máx. 3 rondas.
+        var lastWindow: Candidate?
         for _ in 0..<3 {
             var map = baseImportance
             addRegionPriors(regions, to: &map, width: mapWidth, height: mapHeight)
             map = smooth(map, width: mapWidth, height: mapHeight)
             guard let outcome = searchWindow(map, regions: regions, visionConfidence: vision.confidence, guardVeto: guardVeto, dominantFace: vision.dominantFaceRect, grid: grid) else {
-                return rejected("no-window", regions, provisional: process.thermalState == .fair)
+                return rejected("no-window", regions, window: nil, provisional: process.thermalState == .fair)
             }
             lap("search")
-            guard outcome.accepted else { return rejected(outcome.reason, regions, provisional: process.thermalState == .fair) }
+            lastWindow = outcome.leastDamage
+            guard outcome.accepted else { return rejected(outcome.reason, regions, window: outcome.leastDamage, provisional: process.thermalState == .fair) }
             let chosen = outcome.chosen
             if shouldCancel?() == true { return cancelled() }
 
@@ -720,7 +704,7 @@ enum ArtworkHybridV12 {
             }
             return store(finalDec)
         }
-        return rejected("verify-cut", regions, provisional: process.thermalState == .fair)
+        return rejected("verify-cut", regions, window: lastWindow, provisional: process.thermalState == .fair)
     }
 
     // MARK: - Ventana conjunta
@@ -743,12 +727,30 @@ enum ArtworkHybridV12 {
         let critical: Float
         let sliced: Int
         let vetoed: Bool
+        /// Cuánto se nota lo que se pierde, para elegir cuando algo hay que perder.
+        let damage: Float
     }
 
     private struct SearchOutcome {
         let chosen: Candidate
+        let leastDamage: Candidate
         let accepted: Bool
         let reason: String
+    }
+
+    /// Lo que se nota perder parte de algo. Una cara partida es lo peor; un texto a medias se ve
+    /// peor que uno que ya no está.
+    private static func damage(of kind: RegionKind, coverage: Float) -> Float {
+        let missing = 1 - min(1, coverage)
+        guard coverage < Float(kind.minimumCoverage) else { return 0 }
+        switch kind {
+        case .face: return 4 + 12 * missing
+        case .text: return coverage <= 0.04 ? 2 : 1.5 + 2 * missing
+        case .secondaryFace: return coverage <= 0.04 ? 0.8 : 2 + missing
+        case .minorText: return coverage <= 0.04 ? 0 : 0.8
+        case .person: return 1.5 * missing
+        case .salientObject: return missing
+        }
     }
 
     private static func searchWindow(
@@ -780,6 +782,7 @@ enum ArtworkHybridV12 {
         let hasCriticalRegion = allRegions.contains { $0.kind.isCritical }
         let stride = mapWidth + 1
         var best: Candidate?
+        var leastDamage: Candidate?
         var bestSafe: Candidate?   // sin hardMiss, sin partir texto y sin veto de estructura
 
         for y in 0...slackY {
@@ -800,6 +803,7 @@ enum ArtworkHybridV12 {
                 var retainedRegionWeight: Float = 0
                 var worstCritical: Float = 1
                 var hardMiss = false
+                var damage: Float = 0
                 var sliced = 0
                 var marginPenalty: Float = 0
                 for region in allRegions {
@@ -813,6 +817,7 @@ enum ArtworkHybridV12 {
                             sliced += 1
                         }
                     }
+                    damage += Self.damage(of: region.kind, coverage: Float(coverage)) * max(0.5, region.confidence)
                     regionWeight += effW
                     retainedRegionWeight += effW * effCoverage
                     if region.kind.isCritical {
@@ -886,12 +891,14 @@ enum ArtworkHybridV12 {
                         if y + winHeight < mapHeight, gv.y[y + winHeight] { vetoed = true }
                     }
                 }
-                let score = 0.56 * loss + 0.24 * regionLoss + 0.05 * edge +
-                    0.02 * centerPenalty + 0.08 * subjectCenter + 0.10 * faceCenter + 0.05 * marginPenalty +
-                    hardMissPenalty + 3.0 * Float(sliced) + (vetoed ? 4 : 0)
+                let softScore = 0.56 * loss + 0.24 * regionLoss + 0.05 * edge +
+                    0.02 * centerPenalty + 0.08 * subjectCenter + 0.10 * faceCenter + 0.05 * marginPenalty
+                let score = softScore + hardMissPenalty + 3.0 * Float(sliced) + (vetoed ? 4 : 0)
 
                 let candidate = Candidate(x: x, y: y, score: score, loss: loss,
-                                          coverage: weightedCoverage, critical: worstCritical, sliced: sliced, vetoed: vetoed)
+                                          coverage: weightedCoverage, critical: worstCritical, sliced: sliced, vetoed: vetoed,
+                                          damage: damage + softScore + (vetoed ? 0.3 : 0))
+                if leastDamage == nil || candidate.damage < leastDamage!.damage { leastDamage = candidate }
                 if best == nil || score < best!.score { best = candidate }
                 if !hardMiss && sliced == 0 && !vetoed, bestSafe == nil || score < bestSafe!.score {
                     bestSafe = candidate
@@ -920,7 +927,7 @@ enum ArtworkHybridV12 {
         let reason = chosen.vetoed ? "thin-detail-cut" : chosen.sliced > 0 ? "text-sliced" :
             chosen.loss > lossLimit ? "saliency-loss" :
             chosen.coverage < 0.91 ? "region-retention" : "critical-region-cut"
-        return SearchOutcome(chosen: chosen, accepted: accepted, reason: reason)
+        return SearchOutcome(chosen: chosen, leastDamage: leastDamage ?? chosen, accepted: accepted, reason: reason)
     }
 
     // MARK: - Verificación quirúrgica de lo que se corta
@@ -1347,9 +1354,9 @@ enum ArtworkHybridV12 {
     /// Marco liso (≥1.2% del lado corto, ≤14%) del mismo color en los cuatro lados, y
     /// justo dentro un contenido distinto. Un fondo liso grande (portada de color sólido
     /// con un objeto pequeño) NO cuenta: el barrido se corta en el 14%.
-    private static func isFramed(_ ras: Raster) -> Bool {
+    private static func frameThickness(_ ras: Raster) -> Int? {
         let w = ras.width, h = ras.height
-        guard w >= 32, h >= 32 else { return false }
+        guard w >= 32, h >= 32 else { return nil }
         let shortSide = min(w, h)
         let minT = max(2, Int((Float(shortSide) * 0.012).rounded()))
         let maxT = Int(Float(shortSide) * 0.14)
@@ -1373,13 +1380,23 @@ enum ArtworkHybridV12 {
               let bottom = scan({ rowStat(ras, y: h - 1 - $0, x0: 0, x1: w) }),
               let left = scan({ colStat(ras, x: $0, y0: 0, y1: h) }),
               let right = scan({ colStat(ras, x: w - 1 - $0, y0: 0, y1: h) })
-        else { return false }
-        guard min(top.thickness, bottom.thickness, left.thickness, right.thickness) >= minT else { return false }
+        else { return nil }
+        guard min(top.thickness, bottom.thickness, left.thickness, right.thickness) >= minT else { return nil }
         let ref = top.edge
-        return colorDistance(ref, bottom.edge) <= 0.10 &&
-            colorDistance(ref, left.edge) <= 0.10 &&
-            colorDistance(ref, right.edge) <= 0.10
+        guard colorDistance(ref, bottom.edge) <= 0.10,
+              colorDistance(ref, left.edge) <= 0.10,
+              colorDistance(ref, right.edge) <= 0.10 else { return nil }
+        return max(top.thickness, bottom.thickness, left.thickness, right.thickness)
     }
+
+    /// Un marco fino, recortado a medias, deja una raya arriba y otra abajo: mejor sin él.
+    private static func withoutThinFrame(_ image: CGImage, _ ras: Raster) -> CGImage {
+        guard let thickness = frameThickness(ras), Float(thickness) < 0.05 * Float(min(ras.width, ras.height)) else { return image }
+        let dx = Int((CGFloat(thickness) * CGFloat(image.width) / CGFloat(ras.width)).rounded(.up)) + 1
+        let dy = Int((CGFloat(thickness) * CGFloat(image.height) / CGFloat(ras.height)).rounded(.up)) + 1
+        return image.cropping(to: CGRect(x: dx, y: dy, width: image.width - 2 * dx, height: image.height - 2 * dy)) ?? image
+    }
+
 
     // MARK: - Vision
 
@@ -1532,6 +1549,10 @@ enum ArtworkHybridV12 {
             case let (nil, o?): saliency = o.values
             case (nil, nil): break
             }
+            // La silueta del sujeto: lo que hay en un dibujo o un objeto, donde no hay cara que buscar.
+            if let subject = subjectBounds(small) {
+                addRegion(expanded(subject, x: 0.03, y: 0.03), kind: .salientObject, weight: 2.2, confidence: 0.8)
+            }
             if let observations = objectness.results?.first as? VNSaliencyImageObservation {
                 for object in observations.salientObjects ?? [] where object.confidence >= 0.38 {
                     addRegion(
@@ -1563,6 +1584,32 @@ enum ArtworkHybridV12 {
             saliency: saliency, regions: regions, confidence: confidence,
             dominantFaceRect: dominantRect, dominantFaceBoxArea: dominantArea
         )
+    }
+
+    /// La caja del sujeto en primer plano, si ocupa solo una parte de la portada.
+    private static func subjectBounds(_ image: CGImage) -> CGRect? {
+        let request = VNGenerateForegroundInstanceMaskRequest()
+        let handler = VNImageRequestHandler(cgImage: image, orientation: .up, options: [:])
+        guard (try? handler.perform([request])) != nil, let mask = request.results?.first?.instanceMask,
+              CVPixelBufferGetPixelFormatType(mask) == kCVPixelFormatType_OneComponent8 else { return nil }
+        CVPixelBufferLockBaseAddress(mask, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(mask, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(mask) else { return nil }
+        let width = CVPixelBufferGetWidth(mask), height = CVPixelBufferGetHeight(mask)
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(mask)
+        let bytes = base.assumingMemoryBound(to: UInt8.self)
+        var minX = width, maxX = -1, minY = height, maxY = -1
+        for y in 0..<height {
+            for x in 0..<width where bytes[y * bytesPerRow + x] != 0 {
+                minX = min(minX, x); maxX = max(maxX, x)
+                minY = min(minY, y); maxY = max(maxY, y)
+            }
+        }
+        guard maxX >= minX, maxY >= minY else { return nil }
+        // La máscara va de arriba abajo; las regiones, de abajo arriba.
+        let bounds = CGRect(x: CGFloat(minX) / CGFloat(width), y: 1 - CGFloat(maxY + 1) / CGFloat(height),
+                            width: CGFloat(maxX - minX + 1) / CGFloat(width), height: CGFloat(maxY - minY + 1) / CGFloat(height))
+        return bounds.width < 0.95 && bounds.width * bounds.height > 0.02 ? bounds : nil
     }
 
     /// Preserve the coordinate transform already validated by mus on-device:

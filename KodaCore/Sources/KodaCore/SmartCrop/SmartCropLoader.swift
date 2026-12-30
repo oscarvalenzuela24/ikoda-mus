@@ -15,8 +15,8 @@ public enum SmartCropLoader {
         return digest.map { String(format: "%02x", $0) }.joined().prefix(16).description
     }
 
-    /// Avisa al motor de que la app paso a segundo plano (o volvio): en
-    /// background se usa el render por software y no se genera en GPU.
+    /// Avisa al motor de que la app paso a segundo plano (o volvio): alli no
+    /// hay Vision, y una portada sin decidir sale provisional.
     public static func setBackgrounded(_ value: Bool) {
         #if os(iOS)
         ArtworkComposer.setBackgrounded(value)
@@ -47,10 +47,6 @@ public enum SmartCropLoader {
             return true
         }
 
-        func isClaimed(_ key: String) -> Bool {
-            claimed.contains(key)
-        }
-
         func release(_ key: String) {
             claimed.remove(key)
         }
@@ -79,75 +75,55 @@ public enum SmartCropLoader {
         return queue
     }()
 
-    /// Genera (o reutiliza) los clips de una portada ya descargada.
-    /// `makeClips` es sincrono y pesado: corre en un task desacoplado,
-    /// compartido entre llamantes simultaneos de la misma portada. Un clip
-    /// marcado provisional (`.nv`: decidido sin Vision completo o en segundo
-    /// plano) no se da por final: se regenera al pedirlo de nuevo.
+    /// Genera (o reutiliza) los clips de una portada ya descargada, compartiendo el trabajo entre
+    /// quienes piden la misma a la vez. Uno provisional (decidido sin Vision) se sirve con la
+    /// pantalla bloqueada y se rehace en primer plano.
     public static func makeClips(image: UIImage, hash: String, directory: URL, allowBackground: Bool = false, shape: MotionArtwork.Shape? = nil) async -> (square: URL?, tall: URL?) {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let squareURL = directory.appendingPathComponent("art-\(hash)_1x1v3.mp4")
-        let tallB = directory.appendingPathComponent("art-\(hash)_3x4v16b.mp4")
-        let tallA = directory.appendingPathComponent("art-\(hash)_3x4v16a.mp4")
-        let marker = directory.appendingPathComponent("art-\(hash)_3x4v16a.nv")
-        let fm = FileManager.default
-        let exists = { (u: URL) in fm.fileExists(atPath: u.path) }
-        // Final = existe y NO esta marcado provisional. El ambiental final
-        // (_a sin marca) tambien cuenta: no hay que regenerarlo en cada play.
-        let finalTall = !exists(marker) ? (exists(tallB) ? tallB : (exists(tallA) ? tallA : nil)) : nil
-        // Only what was asked for has to be there.
-        let hasSquare = exists(squareURL)
-        let ready = switch shape {
-        case .square?: hasSquare
-        case .tall?: finalTall != nil
-        default: hasSquare && finalTall != nil
+        func made(allowProvisional: Bool) -> (square: URL?, tall: URL?) {
+            let square = directory.appendingPathComponent(SmartCropFiles.square(hash))
+            let tall = directory.appendingPathComponent(SmartCropFiles.tall(hash))
+            let marker = directory.appendingPathComponent(SmartCropFiles.provisional(hash))
+            let fm = FileManager.default
+            let servesTall = fm.fileExists(atPath: tall.path) && (allowProvisional || !fm.fileExists(atPath: marker.path))
+            return (fm.fileExists(atPath: square.path) ? square : nil, servesTall ? tall : nil)
         }
-        if ready {
-            return (hasSquare ? squareURL : nil, finalTall)
-        }
-        if await inFlight.claim(hash) == false {
-            // Otro llamante (Now Playing / pantalla completa / Lock Screen)
-            // esta generando esta misma portada: se espera a que libere y, si
-            // no produjo todo, se reclama una vez mas para generarlo aqui.
-            var waited = 0
-            while await inFlight.isClaimed(hash), waited < 150 {
-                try? await Task.sleep(for: .milliseconds(200))
-                waited += 1
-            }
-            let anyTall = exists(tallB) ? tallB : (exists(tallA) ? tallA : nil)
-            // En primer plano el provisional NO vale como final (lo finaliza la
-            // regeneracion de abajo); en segundo plano se sirve tal cual.
-            let tall = (ArtworkComposer.isBackgrounded || !exists(marker)) ? anyTall : nil
-            if exists(squareURL), tall != nil {
-                return (squareURL, tall)
-            }
-            guard await inFlight.claim(hash) else {
-                return (exists(squareURL) ? squareURL : nil, tall)
+        func isReady(_ clips: (square: URL?, tall: URL?)) -> Bool {
+            switch shape {
+            case .square?: clips.square != nil
+            case .tall?: clips.tall != nil
+            default: clips.square != nil && clips.tall != nil
             }
         }
-        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-            renderQueue.addOperation {
-                autoreleasepool {
-                    ArtworkVideoMaker.makeClips(image: image, hash: hash, dir: directory, allowBackground: allowBackground, shape: shape)
+        let ready = made(allowProvisional: isBackgrounded)
+        if isReady(ready) { return ready }
+        var waited = 0
+        while await inFlight.claim(hash) == false {
+            guard waited < 150 else { return made(allowProvisional: true) }
+            try? await Task.sleep(for: .milliseconds(200))
+            waited += 1
+        }
+        let since = made(allowProvisional: isBackgrounded)
+        if !isReady(since) {
+            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                renderQueue.addOperation {
+                    autoreleasepool {
+                        ArtworkVideoMaker.makeClips(image: image, hash: hash, dir: directory, allowBackground: allowBackground, shape: shape)
+                    }
+                    done.resume()
                 }
-                done.resume()
             }
         }
-        let tall = exists(tallB) ? tallB : (exists(tallA) ? tallA : nil)
-        let result: (square: URL?, tall: URL?) = (exists(squareURL) ? squareURL : nil, tall)
         await inFlight.release(hash)
         if await inFlight.claimPrune() {
             prune(directory: directory, maxBytes: 400_000_000)
         }
-        return result
+        return made(allowProvisional: true)
     }
 
-    /// El JPEG tall (primer fotograma del clip) sin codificar el video: para
-    /// que la preview de la Lock Screen tenga ya la geometria final.
-    public static func tallJPEG(image: UIImage, hash: String, directory: URL, allowBackground: Bool = false) async -> URL? {
-        await Task.detached(priority: .utility) {
-            ArtworkVideoMaker.makeTallJPEG(image: image, hash: hash, dir: directory, allowBackground: allowBackground)
-        }.value
+    /// La imagen del vertical sin codificar el video, para enseñarla ya en la Lock Screen.
+    public static func tallPreview(image: UIImage) async -> UIImage? {
+        await Task.detached(priority: .userInitiated) { ArtworkVideoMaker.makeTallPreview(image: image) }.value
     }
 
     /// Borra los clips mas viejos si la cache pasa de `maxBytes` (400 MB).
