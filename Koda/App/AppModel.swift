@@ -342,6 +342,7 @@ final class AppModel {
             return ImagePipeline.nowPlayingArtwork(image)
         }
         spotify.app = self
+        spotifyExternal?.report = { [weak self] in self?.spotify.say($0) }
         let songStarted = player.onSongStarted
         player.onSongStarted = { [weak self] song in
             songStarted?(song)
@@ -502,21 +503,27 @@ final class AppModel {
     /// Open Now Playing on one of its panels.
     /// Manda una reproduccion concreta a un dispositivo y la refleja aqui.
     func sendToDevice(deviceId: String, name: String? = nil, uris: [String]? = nil, contextUri: String? = nil, offsetUri: String? = nil, positionMs: Int? = nil) async throws {
-        try await spotifyAPI.play(deviceId: deviceId, uris: uris, contextUri: contextUri, offsetUri: offsetUri, positionMs: positionMs)
-        spotifyExternal?.adopt(deviceId: deviceId, name: name ?? "")
+        let used = try await spotifyAPI.onDevice(deviceId, name: name ?? "", repeatable: true) {
+            try await spotifyAPI.play(deviceId: $0, uris: uris, contextUri: contextUri, offsetUri: offsetUri, positionMs: positionMs)
+        }
+        spotifyExternal?.adopt(deviceId: used, name: name ?? "")
     }
 
     /// Transfiere la sesion de Spotify a un dispositivo (mus: PUT /me/player)
     /// y la refleja aqui.
     func transferToDevice(deviceId: String, name: String? = nil) async throws {
-        try await spotifyAPI.transfer(deviceIds: [deviceId], play: true)
-        spotifyExternal?.adopt(deviceId: deviceId, name: name ?? "")
+        let used = try await spotifyAPI.onDevice(deviceId, name: name ?? "", repeatable: true) {
+            try await spotifyAPI.transfer(deviceIds: [$0], play: true)
+        }
+        spotifyExternal?.adopt(deviceId: used, name: name ?? "")
     }
 
     /// DJ en un dispositivo Spotify (Alexa/app): refleja la sesion aqui.
     func playDJOnDevice(_ device: SpotifyDevice) async throws {
-        try await spotifyPlayback.playDJ(onDevice: device.id, player: player)
-        spotifyExternal?.adopt(deviceId: device.id, name: device.name)
+        let used = try await spotifyAPI.onDevice(device.id, name: device.name, repeatable: true) {
+            try await spotifyPlayback.playDJ(onDevice: $0, player: player)
+        }
+        spotifyExternal?.adopt(deviceId: used, name: device.name)
     }
 
     /// Destino elegido por el toque: con la sesion externa activa manda alla
@@ -532,7 +539,12 @@ final class AppModel {
         if let ext = spotifyExternal, ext.isActive, !ext.deviceId.isEmpty, spotifyDJ?.isActive != true {
             do {
                 if let contextUri, tracks.indices.contains(startIndex) {
-                    try await sendToDevice(deviceId: ext.deviceId, name: ext.deviceName, contextUri: contextUri, offsetUri: tracks[startIndex].uri)
+                    do {
+                        try await sendToDevice(deviceId: ext.deviceId, name: ext.deviceName, contextUri: contextUri, offsetUri: tracks[startIndex].uri)
+                    } catch SpotifyError.http(let code, _) where [400, 403, 404].contains(code) {
+                        // Listas que Spotify no deja abrir a otras apps: sus canciones, una a una.
+                        try await sendToDevice(deviceId: ext.deviceId, name: ext.deviceName, uris: tracks[startIndex...].prefix(100).map(\.uri))
+                    }
                 } else {
                     let uris = Array(tracks.dropFirst(max(0, startIndex)).prefix(100)).map(\.uri)
                     guard !uris.isEmpty else { return false }
@@ -542,11 +554,12 @@ final class AppModel {
             } catch let error as SpotifyError {
                 let deviceGone: Bool
                 switch error {
-                case .noDevice: deviceGone = true
+                case .noDevice, .deviceGone: deviceGone = true
                 case .http(let code, _): deviceGone = code == 404
                 default: deviceGone = false
                 }
                 guard deviceGone else { throw error }
+                spotify.say("«\(ext.deviceName)» no responde: suena en este iPhone.")
                 ext.stop()
             }
         }

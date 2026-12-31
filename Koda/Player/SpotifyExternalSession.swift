@@ -62,6 +62,12 @@ final class SpotifyExternalSessionController {
     /// Generacion de sesión: lo en vuelo de una sesión anterior no pisa la nueva.
     private var sessionGeneration = 0
     private var adoptionInFlight = false
+    /// Recién mandada la música, Spotify aún contesta unos segundos con el aparato anterior: hasta
+    /// que confirme este (o venza el plazo) lo que diga de otros no cuenta.
+    @ObservationIgnored private var settlingUntil = Date.distantPast
+    private var isSettling: Bool { Date() < settlingUntil }
+    /// Dónde se enseñan los fallos: una orden que se pierde en silencio parece un botón roto.
+    @ObservationIgnored var report: ((String) -> Void)?
     @ObservationIgnored private var progressMs: Double = 0
     @ObservationIgnored private var fetchedAt: Date = .distantPast
     private var emptyPolls = 0
@@ -87,13 +93,16 @@ final class SpotifyExternalSessionController {
     // MARK: Activacion
 
     /// Empieza a reflejar la sesión de `deviceId` (ya sonando o recien enviada).
-    func begin(deviceId: String, name: String = "") {
-        webDJ?.stop()
+    /// `confirmed`: Spotify ya dijo que suena ahí; si no, se acaba de mandar y tarda en saberse.
+    func begin(deviceId: String, name: String = "", confirmed: Bool = false) {
+        // Sin pausar Spotify: la sesión es la misma que ya suena en el otro aparato.
+        webDJ?.stop(pausingSpotify: false)
         tv?.stop()
         sessionGeneration += 1
         resetSessionState()
         self.deviceId = deviceId
         if !name.isEmpty { deviceName = name }
+        settlingUntil = confirmed ? .distantPast : Date().addingTimeInterval(10)
         player.externalSessionOwnsNowPlaying = true
         player.externalCommandHandler = { [weak self] command in
             self?.handle(command) ?? false
@@ -112,7 +121,8 @@ final class SpotifyExternalSessionController {
     func adopt(deviceId: String, name: String = "") {
         if isActive && self.deviceId == deviceId {
             if !name.isEmpty { deviceName = name }
-            refresh()
+            settlingUntil = Date().addingTimeInterval(10)
+            Task { await refreshSoon() }
             if queueWanted {
                 Task { await refreshQueue() }
             }
@@ -183,7 +193,7 @@ final class SpotifyExternalSessionController {
         // Revalidar tras la red: durante la espera pudo arrancar el DJ web o una canción local.
         guard !isActive, webDJ?.isActive != true, webDJ?.isStarting != true,
               auth.isConnected, !player.wantsToPlay, tv?.isChosen != true else { return }
-        begin(deviceId: state.deviceId, name: state.deviceName)
+        begin(deviceId: state.deviceId, name: state.deviceName, confirmed: true)
         apply(state)
     }
 
@@ -204,6 +214,7 @@ final class SpotifyExternalSessionController {
                 // Al acabar la canción se mira justo después, no hasta cinco segundos más tarde.
                 let left = self.durationSec - self.position()
                 if !self.isPaused, self.durationSec > 0, left > 0 { seconds = min(seconds, left + 0.8) }
+                if self.isSettling { seconds = 1.5 }
                 try? await Task.sleep(for: .seconds(max(1, seconds)))
             }
         }
@@ -218,12 +229,24 @@ final class SpotifyExternalSessionController {
         let generation = sessionGeneration
         do {
             guard let state = try await api.currentlyPlaying() else {
-                guard isActive, sessionGeneration == generation else { return }
+                guard isActive, sessionGeneration == generation, !isSettling else { return }
                 emptyPolls += 1
                 if emptyPolls >= 4 { stop() }
                 return
             }
             guard isActive, sessionGeneration == generation else { return }
+            if state.deviceId == deviceId || (!deviceName.isEmpty && state.deviceName == deviceName) {
+                settlingUntil = .distantPast
+            } else if isSettling {
+                return
+            } else if SpotifyWebDJController.isThisPhone(state.deviceName) {
+                // La música está en este iPhone, no en un aparato que mandar.
+                return stop()
+            } else if settlingUntil != .distantPast {
+                // Venció el plazo y la música sigue en otro: se dice, y se enseña donde está.
+                settlingUntil = .distantPast
+                report?("«\(deviceName)» no tomó la música: sigue en «\(state.deviceName)».")
+            }
             emptyPolls = 0
             player.reassertExternalNowPlaying()
             if !state.deviceId.isEmpty, state.deviceId != deviceId {
@@ -354,13 +377,18 @@ final class SpotifyExternalSessionController {
         progressMs = max(0, seconds) * 1000
         fetchedAt = Date()
         publishNowPlaying()
-        let api = self.api
-        let target = deviceId
         let ms = Int(max(0, seconds) * 1000)
-        Task {
-            try? await api.seek(deviceId: target, positionMs: ms)
-            await refreshNow()
-        }
+        send { try await $0.seek(deviceId: $1, positionMs: ms) }
+    }
+
+    /// Lo que suena allí y lo que viene, para seguirlo en este iPhone.
+    func upcomingTracks() async -> [SpotifyTrack] {
+        guard isActive, !trackId.isEmpty else { return [] }
+        let playing = SpotifyTrack(id: trackId, title: stateTitle, artistLine: stateArtist, albumTitle: albumTitle,
+                                   durationMs: durationMs, artworkURL: artworkURL)
+        guard let state = try? await api.queue(deviceId: deviceId) else { return [playing] }
+        let first = state.currentlyPlaying.flatMap { $0.id == playing.id ? $0 : nil } ?? playing
+        return [first] + state.queue
     }
 
     // MARK: Volumen, cola y me gusta (para las superficies)
@@ -524,37 +552,56 @@ final class SpotifyExternalSessionController {
         publishNowPlaying()
     }
 
+    /// Manda una orden al aparato y mira cómo quedó; si no llega, lo dice.
+    private func send(_ order: @escaping @MainActor (SpotifyAPIClient, String) async throws -> Void) {
+        let api = self.api
+        let target = deviceId, name = deviceName
+        let generation = sessionGeneration
+        Task { @MainActor in
+            do {
+                let used = try await api.onDevice(target, name: name) { try await order(api, $0) }
+                if sessionGeneration == generation, isActive, used != deviceId { deviceId = used }
+            } catch is CancellationError {
+            } catch let error as SpotifyError {
+                // 403: el aparato ya estaba así (pausar lo pausado) o no admite esa orden.
+                if case .http(403, _) = error {} else if sessionGeneration == generation { report?(error.localizedDescription) }
+            } catch {
+                if sessionGeneration == generation { report?(error.localizedDescription) }
+            }
+            guard sessionGeneration == generation else { return }
+            await refreshSoon()
+        }
+    }
+
     private func handle(_ command: ExternalPlaybackCommand) -> Bool {
         guard isActive, !deviceId.isEmpty else { return false }
-        let api = self.api
-        let target = deviceId
         switch command {
         case .play:
             showPaused(false)
-            Task { try? await api.play(deviceId: target); await refreshSoon() }
+            send { try await $0.play(deviceId: $1) }
         case .pause:
             showPaused(true)
-            Task { try? await api.pause(deviceId: target); await refreshSoon() }
+            send { try await $0.pause(deviceId: $1) }
         case .toggle:
             return handle(isPaused ? .play : .pause)
         case .next:
-            Task { try? await api.next(deviceId: target); await refreshSoon() }
+            send { try await $0.next(deviceId: $1) }
         case .previous:
             // Como en mus: si llevas >3.5 s, anterior = al principio.
             if position() > 3.5 {
                 seek(toSeconds: 0)
             } else {
-                Task { try? await api.previous(deviceId: target); await refreshSoon() }
+                send { try await $0.previous(deviceId: $1) }
             }
         case .seek(let time):
             seek(toSeconds: time)
         case .shuffle(let on):
             shuffleOn = on
-            Task { try? await api.setShuffle(deviceId: target, on: on); await refreshSoon() }
+            send { try await $0.setShuffle(deviceId: $1, on: on) }
         case .repeatMode(let mode):
             repeatState = mode == .one ? "track" : mode == .all ? "context" : "off"
             let state = repeatState
-            Task { try? await api.setRepeat(deviceId: target, mode: state); await refreshSoon() }
+            send { try await $0.setRepeat(deviceId: $1, mode: state) }
         }
         return true
     }

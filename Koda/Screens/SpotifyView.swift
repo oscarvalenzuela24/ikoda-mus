@@ -255,6 +255,7 @@ struct SpotifyDevicesSheet: View {
         do {
             try await app.spotify.move(to: device)
             dismiss()
+        } catch is CancellationError {
         } catch {
             message = error.localizedDescription
         }

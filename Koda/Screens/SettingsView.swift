@@ -488,7 +488,7 @@ struct StorageSettingsView: View {
             } header: {
                 Text("Listening Cache")
             } footer: {
-                Text("Songs are kept as you play them, so they start at once next time and play without a connection. Past the limit, the ones played longest ago are removed.")
+                Text("Off, only the songs you download are stored. On, songs are also kept as you play them, so they start at once next time and play without a connection; past the limit, the ones played longest ago are removed. Clearing never touches your downloads.")
             }
             Section {
                 LabeledContent("Artwork") {

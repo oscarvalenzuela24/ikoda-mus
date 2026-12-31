@@ -18,6 +18,8 @@ public final class SpotifyPlayback {
     private struct Match: Codable, Sendable {
         var song: Song
         var usedAt: Date
+        /// Comprobada con `SpotifyMatcher`. Las guardadas antes de él se comprueban al usarlas.
+        var checked: Bool?
     }
 
     /// trackId de Spotify -> canción ya resuelta: no se busca dos veces, tampoco tras reabrir la app.
@@ -61,7 +63,7 @@ public final class SpotifyPlayback {
     private func restore() async {
         guard let saved = await disk?.load([String: Match].self, "matches") else { return }
         cache.merge(saved) { current, _ in current }
-        for (trackId, match) in cache { index(match.song, for: trackId) }
+        for (trackId, match) in cache where match.checked == true { index(match.song, for: trackId) }
     }
 
     /// Escribe ya las equivalencias pendientes (la app se va a segundo plano).
@@ -92,7 +94,10 @@ public final class SpotifyPlayback {
     }
 
     /// La versión de YouTube de una pista, si ya se sabe.
-    public func knownSong(for track: SpotifyTrack) -> Song? { cache[track.id]?.song }
+    public func knownSong(for track: SpotifyTrack) -> Song? {
+        guard let match = cache[track.id], match.checked == true || SpotifyMatcher.score(match.song, for: track) != nil else { return nil }
+        return match.song
+    }
 
     /// Busca por adelantado las primeras canciones de una lista recién abierta y deja listo el
     /// audio de la primera, para que tocar suene al momento.
@@ -106,7 +111,7 @@ public final class SpotifyPlayback {
             for (position, track) in wanted.enumerated() {
                 guard let self, !Task.isCancelled, Date() >= self.quietUntil else { return }
                 await self.restoring?.value
-                let known = self.cache[track.id] != nil
+                let known = self.knownSong(for: track) != nil
                 let song = await self.resolve(track)
                 if position == 0, let song, !Task.isCancelled { _ = try? await self.music.stream(for: song.id) }
                 if !known { try? await Task.sleep(for: .milliseconds(200)) }
@@ -125,9 +130,14 @@ public final class SpotifyPlayback {
     /// general (canciones + tarjeta superior).
     public func resolve(_ track: SpotifyTrack) async -> Song? {
         await restoring?.value
-        if let known = cache[track.id] {
+        if let known = knownSong(for: track) {
+            if cache[track.id]?.checked != true {
+                cache[track.id]?.checked = true
+                index(known, for: track.id)
+                saveSoon()
+            }
             cache[track.id]?.usedAt = Date()
-            return known.song
+            return known
         }
         if let running = searching[track.id] { return await running.value }
         let task = Task { await self.search(for: track) }
@@ -138,7 +148,9 @@ public final class SpotifyPlayback {
     }
 
     private func search(for track: SpotifyTrack) async -> Song? {
-        let queries = ["\(track.artistLine) \(track.title)", track.title]
+        let title = SpotifyMatcher.Title(track.title).core
+        let artist = track.artists.first?.name ?? track.artistLine
+        let queries = ["\(track.artistLine) \(track.title)", "\(title) \(artist)"]
         var seen: Set<String> = []
         var sawError: String?
         var sawRateLimit = false
@@ -148,20 +160,18 @@ public final class SpotifyPlayback {
             if failure == .rateLimited || failure == .botCheck { sawRateLimit = true }
             guard let results else { continue }
             let fresh = results.songs.filter { !refused.contains($0.id) && seen.insert($0.id).inserted }
-            if let song = Self.bestMatch(fresh, for: track) {
-                let enriched = await enrich(song, track: track)
+            if let song = SpotifyMatcher.best(fresh, for: track), let enriched = await enrich(song, track: track) {
                 storeInCache(enriched, for: track.id)
                 lastResolveError = nil
                 return enriched
             }
         }
-        let (allResults, allError, allFailure) = await searchWithRetry(track.title, filter: .all)
+        let (allResults, allError, allFailure) = await searchWithRetry("\(title) \(artist)", filter: .all)
         if let allError { sawError = allError }
         if allFailure == .rateLimited || allFailure == .botCheck { sawRateLimit = true }
         if let allResults {
             let pool = (allResults.topSongs + allResults.songs).filter { !refused.contains($0.id) && seen.insert($0.id).inserted }
-            if let song = Self.bestMatch(pool, for: track) {
-                let enriched = await enrich(song, track: track)
+            if let song = SpotifyMatcher.best(pool, for: track), let enriched = await enrich(song, track: track) {
                 storeInCache(enriched, for: track.id)
                 lastResolveError = nil
                 return enriched
@@ -176,7 +186,7 @@ public final class SpotifyPlayback {
     }
 
     private func storeInCache(_ song: Song, for trackId: String) {
-        cache[trackId] = Match(song: song, usedAt: Date())
+        cache[trackId] = Match(song: song, usedAt: Date(), checked: true)
         index(song, for: trackId)
         if cache.count > 6000 {
             for (id, old) in cache.sorted(by: { $0.value.usedAt < $1.value.usedAt }).prefix(1000) {
@@ -276,7 +286,8 @@ public final class SpotifyPlayback {
     /// respaldo (.all) no trae album nunca, y sin album el registro guardado
     /// (descarga) queda sin titulo ni enlace de album en toda la app.
     /// Solo pide detalles si falta algo; la ruta principal suele venir completa.
-    private func enrich(_ song: Song, track: SpotifyTrack) async -> Song {
+    /// Nil si con los detalles resulta no ser la misma: la búsqueda general no trae la duración.
+    private func enrich(_ song: Song, track: SpotifyTrack) async -> Song? {
         var out = song
         if out.artwork == nil, let artwork = track.artwork { out.artwork = artwork }
         // Duración de estudio de Spotify (§82.31) solo si YouTube no trae ninguna
@@ -284,13 +295,14 @@ public final class SpotifyPlayback {
         // pista de Spotify es otra versión (single/radio) que la del álbum. El
         // álbum NO se adopta de Spotify: la referencia de YouTube es la que navega
         // a la página del álbum, y el matching ya tolera sufijos de edición.
-        if out.duration == nil, track.durationMs > 0 { out.duration = track.duration }
         if out.album == nil || out.artwork == nil || out.duration == nil,
            let details = (try? await music.songDetails(out.id)) ?? nil {
             if out.album == nil { out.album = details.album }
             if out.artwork == nil { out.artwork = details.artwork }
             if out.duration == nil { out.duration = details.duration }
         }
+        guard SpotifyMatcher.score(out, for: track) != nil else { return nil }
+        if out.duration == nil, track.durationMs > 0 { out.duration = track.duration }
         return out
     }
 
@@ -300,33 +312,75 @@ public final class SpotifyPlayback {
         return reverseCache[song.id]
     }
 
-    /// Reproduce pistas del catálogo aquí, desde `startIndex`: suena la primera
-    /// que resuelve y el resto se encola por trozos cuando va resolviendo.
+    /// Lo mismo, buscándola en el catálogo de Spotify si no salió de allí. Nil = no está; un fallo
+    /// de red se lanza, que no es lo mismo.
+    public func identify(_ song: Song) async throws -> String? {
+        await restoring?.value
+        if let known = reverseCache[song.id] { return known }
+        guard !song.isVideo else { return nil }
+        let title = SpotifyMatcher.Title(song.title).core
+        let artist = song.artists.first?.name ?? song.artistLine
+        let tracks = try await api.searchTracks("\(title) \(artist)")
+        let scored = tracks.compactMap { track in SpotifyMatcher.score(song, for: track).map { (track: track, score: $0) } }
+        guard let best = scored.max(by: { $0.score < $1.score })?.track else { return nil }
+        storeInCache(song, for: best.id)
+        return best.id
+    }
+
+    /// Las que Spotify conoce, en orden: para que un altavoz siga con la misma cola. Pocas a la
+    /// vez, y las que no aparecen se saltan.
+    public func identify(_ songs: [Song]) async -> [String] {
+        var found: [Int: String] = [:]
+        await withTaskGroup(of: (Int, String?).self) { group in
+            var next = 0
+            while next < min(4, songs.count) {
+                let index = next
+                group.addTask { [weak self] in (index, (try? await self?.identify(songs[index])) ?? nil) }
+                next += 1
+            }
+            while let (index, id) = await group.next() {
+                if let id { found[index] = id }
+                if next < songs.count {
+                    let index = next
+                    group.addTask { [weak self] in (index, (try? await self?.identify(songs[index])) ?? nil) }
+                    next += 1
+                }
+            }
+        }
+        return songs.indices.compactMap { found[$0] }
+    }
+
+    /// Reproduce pistas del catálogo aquí, desde `startIndex`, y el resto se encola por trozos
+    /// cuando va resolviendo. Sin barajar suena la que se tocó o ninguna (false): otra en su
+    /// lugar sería la canción equivocada. `position` se lee justo al empezar.
     @discardableResult
-    public func playTracks(_ tracks: [SpotifyTrack], player: Player, startIndex: Int = 0, shuffled: Bool = false) async -> Bool {
+    public func playTracks(_ tracks: [SpotifyTrack], player: Player, startIndex: Int = 0, shuffled: Bool = false,
+                           position: (() -> TimeInterval)? = nil) async -> Bool {
         guard !tracks.isEmpty else { return false }
         playGeneration += 1
         let generation = playGeneration
         await restoring?.value
         var window = shuffled ? tracks.shuffled() : Array(tracks.dropFirst(max(0, startIndex)))
         // Barajando da igual cuál abre: una ya conocida suena sin buscar nada.
-        if shuffled, let known = window.prefix(40).firstIndex(where: { cache[$0.id] != nil }) { window.swapAt(0, known) }
-        return await start(window, player: player, generation: generation)
+        if shuffled, let known = window.prefix(40).firstIndex(where: { knownSong(for: $0) != nil }) { window.swapAt(0, known) }
+        return await start(window, player: player, generation: generation, exact: !shuffled, position: position)
     }
 
     /// Suena la primera que se encuentra, con las que ya se conocen detrás; el resto va llegando.
-    private func start(_ window: [SpotifyTrack], player: Player, generation: Int) async -> Bool {
+    private func start(_ window: [SpotifyTrack], player: Player, generation: Int, exact: Bool = false,
+                       position: (() -> TimeInterval)? = nil) async -> Bool {
         preparing?.cancel()
-        guard let (firstIndex, first) = await firstResolved(window, generation: generation),
+        guard let (firstIndex, first) = await firstResolved(window, trying: exact ? 1 : 10, generation: generation),
               playGeneration == generation else { return false }
         var ready = [first]
         var next = firstIndex + 1
-        while next < window.count, ready.count < 200, let known = cache[window[next].id] {
-            ready.append(known.song)
+        while next < window.count, ready.count < 200, let known = knownSong(for: window[next]) {
+            ready.append(known)
             next += 1
         }
+        let seconds = position?() ?? 0
         willPlay?()
-        player.play(ready)
+        if seconds > 1 { player.play(ready, from: seconds) } else { player.play(ready) }
         player.queueReserved = true
         enqueueResolvedInBackground(Array(window[next...]), player: player, generation: generation, playing: Set(ready.map(\.id)))
         return true
@@ -342,7 +396,9 @@ public final class SpotifyPlayback {
 
     /// DJ aquí: la sesión oficial suena en el motor de Koda; empieza con la
     /// primera pista que resuelve y encola el resto en segundo plano.
-    public func playDJ(player: Player, shuffled: Bool = false) async throws {
+    /// Devuelve false si Spotify no dejó leer la lista del DJ y suena la mezcla de Me gusta.
+    @discardableResult
+    public func playDJ(player: Player, shuffled: Bool = false) async throws -> Bool {
         playGeneration += 1
         let generation = playGeneration
         let window = try await djWindow(shuffled: shuffled)
@@ -353,6 +409,7 @@ public final class SpotifyPlayback {
             let detail = lastResolveError.map { " (\($0))" } ?? ""
             throw SpotifyError.unresolved("la sesión del DJ en YouTube Music\(detail)")
         }
+        return !djListRefused
     }
 
     /// La lista del DJ oficial; si Spotify no deja leerla a esta app (403/404), una mezcla de Me
@@ -386,11 +443,11 @@ public final class SpotifyPlayback {
 
     // MARK: Cola en segundo plano
 
-    private func firstResolved(_ window: [SpotifyTrack], generation: Int) async -> (Int, Song)? {
+    private func firstResolved(_ window: [SpotifyTrack], trying limit: Int, generation: Int) async -> (Int, Song)? {
         rateLimitAbort = false
         var errors = 0
         // Unas pocas: si ninguna sale, el problema no es la canción, y seguir era esperar minutos.
-        for (index, track) in window.prefix(10).enumerated() {
+        for (index, track) in window.prefix(limit).enumerated() {
             if playGeneration != generation { return nil }
             if let song = await resolve(track) { return (index, song) }
             if lastResolveError != nil { errors += 1 }
@@ -460,79 +517,5 @@ public final class SpotifyPlayback {
                 if stuck { try? await Task.sleep(for: .seconds(Double(failures) * 10)) }
             }
         }
-    }
-
-    // MARK: Puntuacion
-
-    /// Puntuacion positiva (0-100) de cada candidata de YouTube para una pista
-    /// de Spotify. Se acepta la mejor si llega a 50 (un titulo exacto solo ya
-    /// suma 45 y se acepta con eso si ademas no hay penalizacion de duracion
-    /// seria). Devuelve nil si ninguna llega (cover, otra mezcla...).
-    static func bestMatch(_ candidates: [Song], for track: SpotifyTrack) -> Song? {
-        let wantedTitle = normalize(track.title)
-        let wantedArtist = normalize(track.artistLine)
-        var best: (song: Song, score: Double, exactTitle: Bool, hasSignal: Bool)?
-        for song in candidates {
-            var score = 0.0
-            var exactTitle = false
-            let title = normalize(song.title)
-            if !title.isEmpty && !wantedTitle.isEmpty && title == wantedTitle {
-                score += 45
-                exactTitle = true
-            } else if containsSafe(wantedTitle, in: title) || containsSafe(title, in: wantedTitle) {
-                score += 45
-            } else if wordOverlap(title, wantedTitle) >= 0.5 {
-                score += 25
-            }
-            let artist = normalize(song.artistLine)
-            var artistSignal = false
-            if containsSafe(wantedArtist, in: artist) || containsSafe(artist, in: wantedArtist) {
-                score += 30
-                artistSignal = true
-            } else if wantedArtist.split(separator: " ").contains(where: { $0.count > 2 && artist.contains(String($0)) }) {
-                score += 12
-                artistSignal = true
-            }
-            let durationSignal = song.duration != nil && track.duration > 0
-            if let duration = song.duration, track.duration > 0 {
-                let diff = abs(duration - track.duration)
-                if diff <= 2 { score += 15 }
-                else if diff <= 5 { score += 10 }
-                else if diff <= 10 { score += 4 }
-                else if diff > 30 { score -= 30 }
-                else { score -= 12 }
-            }
-            if song.isVideo { score -= 5 }
-            if best == nil || score > best!.score { best = (song, score, exactTitle, artistSignal || durationSignal) }
-        }
-        guard let best else { return nil }
-        // Titulo exacto solo (45) exige alguna señal (artista o duracion conocida):
-        // sin ella, un mismo-titulo de otro artista ganaba y se guardaba mal.
-        if best.score >= 50 || (best.exactTitle && best.score >= 45 && best.hasSignal) { return best.song }
-        return nil
-    }
-
-    /// `needle` dentro de `haystack` solo cuenta si la parte corta no es una
-    /// migaja ("love" dentro de "love story" no vale 45).
-    private static func containsSafe(_ needle: String, in haystack: String) -> Bool {
-        guard needle.count >= 3, !haystack.isEmpty else { return false }
-        guard Double(needle.count) / Double(haystack.count) >= 0.35 else { return false }
-        return haystack.contains(needle)
-    }
-
-    /// Fraccion de palabras de `a` que aparecen en `b`.
-    private static func wordOverlap(_ a: String, _ b: String) -> Double {
-        let wa = Set(a.split(separator: " ").map(String.init)).filter { $0.count > 2 }
-        let wb = Set(b.split(separator: " ").map(String.init))
-        guard !wa.isEmpty else { return 0 }
-        return Double(wa.intersection(wb).count) / Double(wa.count)
-    }
-
-    private static func normalize(_ s: String) -> String {
-        s.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US"))
-            .lowercased()
-            .components(separatedBy: CharacterSet.alphanumerics.inverted)
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
     }
 }

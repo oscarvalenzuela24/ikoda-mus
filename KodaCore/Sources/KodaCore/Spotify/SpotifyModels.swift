@@ -197,6 +197,8 @@ public enum SpotifyError: Error, Sendable {
     case noCode
     case http(Int, String)
     case noDevice
+    case deviceGone(String)
+    case notInSpotify(String)
     case unresolved(String)
 }
 
@@ -228,6 +230,10 @@ extension SpotifyError: LocalizedError {
             return "Error de Spotify (HTTP \(code))" + (clean.isEmpty ? "" : ": \(clean)")
         case .noDevice:
             return "No hay ningun dispositivo de Spotify activo (Alexa/Connect). Abre uno primero."
+        case .notInSpotify(let title):
+            return "«\(title)» no está en Spotify, así que ese dispositivo no puede tocarla."
+        case .deviceGone(let name):
+            return "«\(name.isEmpty ? "El dispositivo" : name)» no responde. Comprueba que esté encendido y con Spotify disponible."
         case .unresolved(let what):
             return "No se encontró version en YouTube Music para \(what)."
         }

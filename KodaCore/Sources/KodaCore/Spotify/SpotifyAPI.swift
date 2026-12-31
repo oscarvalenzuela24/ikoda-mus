@@ -99,6 +99,26 @@ public final class SpotifyAPIClient {
         }
     }
 
+    /// Una orden a un dispositivo. Si Spotify ya no lo encuentra (los altavoces dormidos cambian de
+    /// id) se busca otra vez por su nombre y se repite. Devuelve el id que valió. `repeatable`:
+    /// repetirla no hace daño, así que también se reintenta un fallo de sus servidores.
+    @discardableResult
+    public func onDevice(_ id: String, name: String, repeatable: Bool = false, _ order: (String) async throws -> Void) async throws -> String {
+        do {
+            try await order(id)
+            return id
+        } catch let error as SpotifyError {
+            guard case .http(let code, _) = error, code == 404 || (repeatable && code >= 500) else { throw error }
+            try await Task.sleep(for: .seconds(1))
+            let found = try await devices()
+            guard let device = found.first(where: { $0.id == id }) ?? found.first(where: { !name.isEmpty && $0.name == name }) else {
+                throw SpotifyError.deviceGone(name)
+            }
+            try await order(device.id)
+            return device.id
+        }
+    }
+
     public func play(deviceId: String?, uris: [String]? = nil, contextUri: String? = nil, offsetUri: String? = nil, positionMs: Int? = nil) async throws {
         var body: [String: Any] = [:]
         if let contextUri {

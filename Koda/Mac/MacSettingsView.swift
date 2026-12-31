@@ -821,7 +821,7 @@ private struct MacStoragePane: View {
             }
         }
         MacSettingsGroup(title: "Listening cache",
-                         footer: "Songs are kept as you play them, so they start at once next time and play offline. Past the limit, the ones played longest ago go first.") {
+                         footer: "Off, only the songs you download are stored. On, songs are also kept as you play them, so they start at once next time and play offline; past the limit, the ones played longest ago go first.") {
             MacSettingsToggle(title: "Keep songs you play", isOn: $player.cachesWhileStreaming)
             MacSettingsRow(title: "Up to") {
                 Picker("Up to", selection: $settings.cacheLimit) {

@@ -102,8 +102,9 @@ public final class Player {
             applyLoudness(currentLoudnessDb)
         }
     }
-    /// Keep songs on the phone as they stream, so they start at once next time.
-    public var cachesWhileStreaming = true {
+    /// Keep songs on the phone as they stream, so they start at once next time. Off unless asked
+    /// for: only what the listener downloads is stored.
+    public var cachesWhileStreaming = false {
         didSet { persistSettings() }
     }
     /// Songs overlap as one ends and the next begins, the old fading out as the new fades in.
@@ -2061,7 +2062,13 @@ public final class Player {
         if let savedAutoMix { autoMix = savedAutoMix }
         if let savedAutoplay { autoplay = savedAutoplay }
         if let savedNormalize { normalizesVolume = savedNormalize }
-        if let savedCaching { cachesWhileStreaming = savedCaching }
+        // It was on by default until build 18; what was saved then wasn't chosen. Once.
+        if defaults.bool(forKey: "koda.cacheWhileStreaming.chosen") {
+            if let savedCaching { cachesWhileStreaming = savedCaching }
+        } else {
+            defaults.set(true, forKey: "koda.cacheWhileStreaming.chosen")
+            cachesWhileStreaming = false
+        }
         if let savedCrossfade { crossfades = savedCrossfade }
         if let savedCrossfadeDuration { crossfadeDuration = min(12, max(1, savedCrossfadeDuration)) }
         guard let queueFile, let data = try? Data(contentsOf: queueFile),

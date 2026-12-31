@@ -88,6 +88,8 @@ actor AutoMixAnalyzer {
             let deadline = ContinuousClock.now + cacheWait
             while ContinuousClock.now < deadline {
                 if store.entry(id)?.isComplete == true { break }
+                // Not being kept as it streams: nothing to wait for.
+                if store.entry(id) == nil, Date().timeIntervalSince(began) > 2 { break }
                 try? await Task.sleep(for: .milliseconds(500))
             }
             if store.entry(id)?.isComplete == true {

@@ -52,9 +52,16 @@ final class SpotifyActions {
                 }
                 // Otro toque manda ya: este no tiene nada que decir.
                 guard !started, startingID == starting else { return }
-                say(app.spotifyPlayback.lastResolveError == nil
-                    ? "No hay versión de «\(tracks[index].title)» en YouTube Music."
-                    : "YouTube no responde ahora mismo. Prueba en un momento.")
+                guard app.spotifyPlayback.lastResolveError == nil else {
+                    return say("YouTube no responde ahora mismo. Prueba en un momento.")
+                }
+                // No está en YouTube Music: la toca Spotify, que sí la tiene, y no otra parecida.
+                guard let dj = app.spotifyDJ, app.tv?.isChosen != true else {
+                    return say("No hay versión de «\(tracks[index].title)» en YouTube Music.")
+                }
+                say("«\(tracks[index].title)» no está en YouTube Music: suena con Spotify.")
+                await dj.start(.songs(tracks[index...].map(\.uri)), title: "Spotify")
+                if let error = dj.lastError, !dj.isActive { say(error) }
             } catch {
                 say(error.localizedDescription)
             }
@@ -129,14 +136,21 @@ final class SpotifyActions {
         if found != devices { devices = found }
     }
 
-    /// Lleva la música a un dispositivo: la canción que suena aquí, si es de Spotify, en su mismo
-    /// segundo; si no, la sesión que Spotify ya tenía.
+    /// Lleva la música a un dispositivo: lo que suena aquí, en su mismo segundo y con lo que venía
+    /// detrás. Si no está en Spotify se dice: arrancar allí otra cosa sería la canción equivocada.
+    /// Sin nada sonando aquí, va la sesión que Spotify ya tenía.
     func move(to device: SpotifyDevice) async throws {
         guard let app, !isMoving else { return }
         isMoving = true
         defer { isMoving = false }
-        if !device.isActive, !app.nowPlayingExternalActive, let track = app.spotifyPlayback.spotifyTrackID(for: app.player.current) {
-            try await app.sendToDevice(deviceId: device.id, name: device.name, uris: ["spotify:track:\(track)"],
+        if !app.nowPlayingExternalActive, let current = app.player.current, app.player.wantsToPlay || !device.isActive {
+            guard let first = try await app.spotifyPlayback.identify(current) else {
+                throw SpotifyError.notInSpotify(current.title)
+            }
+            let rest = await app.spotifyPlayback.identify(app.player.upcoming.prefix(12).map(\.song))
+            // Mientras se buscaba pudo cambiar la canción.
+            guard app.player.current?.id == current.id else { throw CancellationError() }
+            try await app.sendToDevice(deviceId: device.id, name: device.name, uris: ([first] + rest).map { "spotify:track:\($0)" },
                                        positionMs: Int(app.player.position() * 1000))
         } else {
             try await app.transferToDevice(deviceId: device.id, name: device.name)
@@ -144,16 +158,27 @@ final class SpotifyActions {
         devicesAt = .distantPast
     }
 
-    /// La música vuelve a este iPhone, al reproductor de mus.
+    /// La música vuelve a este iPhone: lo que sonaba allí, donde iba. En el reproductor de mus si
+    /// está en YouTube Music; si no (y el DJ, que solo lo tiene Spotify), en el de Spotify.
     func bringHere() {
         guard let app else { return }
         if let tv = app.tv, tv.isChosen {
             tv.bringHere()
         } else if let device = app.spotifyExternal, device.isActive {
-            device.stop(pauseDevice: true)
-            app.player.resume()
-        } else if let dj = app.spotifyDJ, dj.isActive {
-            dj.stop()
+            guard !isMoving else { return }
+            isMoving = true
+            Task {
+                defer { isMoving = false }
+                let context = device.contextUri
+                let isDJ = context == SpotifyPlayback.djContextURI
+                let tracks = isDJ ? [] : await device.upcomingTracks()
+                if !tracks.isEmpty, await app.spotifyPlayback.playTracks(tracks, player: app.player, position: { device.position() }) { return }
+                // Mientras se buscaba pudo mandar otra cosa.
+                guard device.isActive else { return }
+                await app.spotifyDJ?.start(.session(context: context), title: isDJ ? "DJ de Spotify" : "Spotify")
+                if let dj = app.spotifyDJ, !dj.isActive { say(dj.lastError ?? "No se pudo traer la música a este iPhone.") }
+            }
+        } else if app.spotifyDJ?.isActive != true {
             app.player.resume()
         }
     }

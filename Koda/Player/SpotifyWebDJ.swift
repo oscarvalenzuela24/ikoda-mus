@@ -121,6 +121,8 @@ final class SpotifyWebDJController {
                     guard let self else { return }
                     self.isForeground = true
                     if self.isActive { self.fetchState() }
+                    // Con la app dormida Spotify da al iPhone por desconectado.
+                    if self.sdkDeviceId == nil { self.reconnect() }
                 }
             },
         ]
@@ -154,6 +156,7 @@ final class SpotifyWebDJController {
         configuration.userContentController.addUserScript(
             WKUserScript(source: Self.nowPlayingScript, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         let view = WKWebView(frame: .zero, configuration: configuration)
+        view.navigationDelegate = bridge
         view.loadHTMLString(Self.pageHTML, baseURL: nil)
         webView = view
         hasWebView = true
@@ -163,6 +166,20 @@ final class SpotifyWebDJController {
     /// Deja el SDK cargado y listo, para que el arranque al tocar sea en gesto.
     func preload() {
         _ = webViewOrCreate()
+    }
+
+    /// Vuelve a presentar este iPhone a Spotify; el SDK no lo hace solo.
+    /// `fresh`: cortando antes, porque conectado de más no vuelve a avisar de que está listo.
+    private func reconnect(fresh: Bool = false) {
+        guard hasWebView, auth.isConnected else { return }
+        Task { await evaluate("window.__musDJ && window.__musDJ.\(fresh ? "renew" : "reconnect")()") }
+    }
+
+    /// iOS cerró el proceso de la página: se carga otra vez, o el reproductor no volvería nunca.
+    fileprivate func pageDied() {
+        sdkDeviceId = nil
+        if isActive { stop(pausingSpotify: false) }
+        webView?.loadHTMLString(Self.pageHTML, baseURL: nil)
     }
 
     /// Solo efectos laterales: el resultado JS no cruza (no es `Sendable`).
@@ -181,12 +198,42 @@ final class SpotifyWebDJController {
     /// de mus: esperar dispositivo -> activar elemento (esperado) -> ceder el
     /// Lock Screen y pausar Koda -> PUT del contexto DJ (un reintento).
     func start(context: String = SpotifyPlayback.djContextURI, title: String = "DJ de Spotify") async {
+        await start(.context(context), title: title)
+    }
+
+    enum Source {
+        /// Una lista, un álbum o el DJ.
+        case context(String)
+        /// Canciones sueltas, por su uri.
+        case songs([String])
+        /// Lo que ya sonaba en otro aparato, donde iba.
+        case session(context: String?)
+
+        var contextURI: String? {
+            switch self {
+            case .context(let uri): uri
+            case .songs: nil
+            case .session(let uri): uri
+            }
+        }
+    }
+
+    private func order(_ source: Source, on deviceId: String?) async throws {
+        switch source {
+        case .context(let uri): try await api.play(deviceId: deviceId, contextUri: uri)
+        case .songs(let uris): try await api.play(deviceId: deviceId, uris: Array(uris.prefix(100)))
+        case .session: if let deviceId { try await api.transfer(deviceIds: [deviceId], play: true) }
+        }
+    }
+
+    func start(_ source: Source, title: String) async {
         guard !isStarting else { return }
+        let context = source.contextURI
         if isActive {
             // Ya es suya la música: solo cambia lo que toca.
-            guard contextURI != context else { return resumeFromUI() }
+            guard context == nil || contextURI != context else { return resumeFromUI() }
             do {
-                try await api.play(deviceId: sdkDeviceId, contextUri: context)
+                try await order(source, on: sdkDeviceId)
                 contextURI = context
                 sourceName = title
             } catch {
@@ -208,22 +255,36 @@ final class SpotifyWebDJController {
         do {
             _ = try await auth.accessToken()
             guard startGeneration == generation else { return }
-            let deviceId = try await waitForReady(timeout: 15, generation: generation)
+            var deviceId = try await waitForReady(timeout: 15, generation: generation)
             guard startGeneration == generation else { return }
             _ = await evaluate("window.__musShouldSound = true")
             await activate()
             guard startGeneration == generation else { return }
-            externalSession?.stop(pauseDevice: true)
+            // Sin pausar allí: la sesión de Spotify es una sola y se viene entera; esa pausa podía
+            // llegar tarde y pararla aquí.
+            externalSession?.stop()
             tv?.stop()
             takeOver()
             // Lock normal desde ya: limpia cualquier animada local residual al reclamar.
             publishNowPlaying()
             do {
-                try await api.play(deviceId: deviceId, contextUri: context)
+                try await order(source, on: deviceId)
             } catch let error as SpotifyError {
                 if case .http(let code, _) = error, code == 403 || code == 404 {
-                    try? await Task.sleep(for: .milliseconds(500))
-                    try await api.play(deviceId: deviceId, contextUri: context)
+                    // Recién conectado, Spotify tarda un momento en admitir este iPhone.
+                    try? await Task.sleep(for: .seconds(1))
+                    guard startGeneration == generation else { return }
+                    do {
+                        try await order(source, on: deviceId)
+                    } catch SpotifyError.http(404, _) {
+                        // Lo olvidó sin avisar (la app estuvo dormida): se presenta de nuevo.
+                        sdkDeviceId = nil
+                        reconnect(fresh: true)
+                        deviceId = try await waitForReady(timeout: 10, generation: generation)
+                        try? await Task.sleep(for: .seconds(1))
+                        guard startGeneration == generation else { return }
+                        try await order(source, on: deviceId)
+                    }
                 } else {
                     throw error
                 }
@@ -286,7 +347,14 @@ final class SpotifyWebDJController {
     /// mandarle una pausa y, si suena en otro sitio, el reproductor pasa a enseñarlo.
     private func leftForAnotherDevice() {
         stop(pausingSpotify: false)
-        Task { await externalSession?.refreshFromSystem() }
+        Task {
+            // Spotify tarda unos segundos en decir dónde está ahora.
+            for _ in 0..<4 {
+                await externalSession?.refreshFromSystem()
+                if externalSession?.isActive == true || isActive || isStarting { return }
+                try? await Task.sleep(for: .seconds(1.5))
+            }
+        }
     }
 
     /// Para la sesión: pausa SDK + REST, y el Lock Screen vuelve a Koda.
@@ -296,8 +364,6 @@ final class SpotifyWebDJController {
         isActive = false
         stoppedAt = Date()
         contextURI = nil
-        supplyChain?.cancel()
-        supplyChain = nil
         tokenForceRefresh = false
         if let pending = readyContinuation {
             readyContinuation = nil
@@ -306,7 +372,10 @@ final class SpotifyWebDJController {
         resumeAllActivations()
         pollTask?.cancel()
         pollTask = nil
-        Task { _ = await evaluate("window.__musShouldSound = false; window.__musDJ && window.__musDJ.pause()") }
+        // Una pausa de la página pausa la sesión entera: si la música acaba de irse a otro aparato,
+        // la pararía allí.
+        let pause = pausingSpotify ? " window.__musDJ && window.__musDJ.pause()" : ""
+        Task { _ = await evaluate("window.__musShouldSound = false;" + pause) }
         if pausingSpotify, let sdkDeviceId {
             let api = self.api
             let deviceId = sdkDeviceId
@@ -335,7 +404,10 @@ final class SpotifyWebDJController {
         return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, Error>) in
             readyContinuation = continuation
             Task { @MainActor in
-                try? await Task.sleep(for: .seconds(timeout))
+                // A media espera sin respuesta, un empujón.
+                try? await Task.sleep(for: .seconds(timeout / 2))
+                if startGeneration == generation, sdkDeviceId == nil, readyContinuation != nil { reconnect(fresh: true) }
+                try? await Task.sleep(for: .seconds(timeout / 2))
                 guard startGeneration == generation, let pending = readyContinuation else { return }
                 readyContinuation = nil
                 let diag = await evaluateValue("window.__musDJDiag ? window.__musDJDiag() : 'sin-diag'")
@@ -546,6 +618,10 @@ final class SpotifyWebDJController {
                 // hubiera (y bloqueaba adoptar la externa de verdad).
                 if isActive { stop() }
                 sdkDeviceId = nil
+                Task {
+                    try? await Task.sleep(for: .seconds(3))
+                    if sdkDeviceId == nil { reconnect() }
+                }
             }
         case "state":
             applyState(data)
@@ -572,19 +648,18 @@ final class SpotifyWebDJController {
     private func supplyToken(id: Int) {
         let force = tokenForceRefresh
         tokenForceRefresh = false
-        let generation = startGeneration
         let previous = supplyChain
+        // Se contesta aunque entretanto se haya parado la música: el SDK espera esa respuesta para
+        // seguir conectado, y sin ella este iPhone desaparecía de la lista de dispositivos.
         supplyChain = Task { @MainActor in
             if let previous { _ = await previous.value }
-            guard startGeneration == generation else { return }
             do {
                 let token = try await auth.accessToken(forceRefresh: force)
-                guard startGeneration == generation else { return }
                 guard let encoded = try? JSONEncoder().encode(token),
                       let literal = String(data: encoded, encoding: .utf8) else { return }
                 _ = await evaluate("window.__musTokenCbFor && window.__musTokenCbFor(\(id), \(literal))")
             } catch {
-                guard startGeneration == generation else { return }
+                guard isActive || isStarting else { return }
                 lastError = error.localizedDescription
                 stop()
             }
@@ -870,7 +945,8 @@ final class SpotifyWebDJController {
       },
       pause: function(){ try { musPlayer && musPlayer.pause(); } catch(e){} },
       resume: function(){ try { musPlayer && musPlayer.resume(); } catch(e){} },
-      reconnect: function(){ try { musPlayer && musPlayer.connect(); } catch(e){} }
+      reconnect: function(){ try { musPlayer && musPlayer.connect(); } catch(e){} },
+      renew: function(){ try { if (!musPlayer) return; musPlayer.disconnect(); setTimeout(function(){ try { musPlayer.connect(); } catch(e){} }, 300); } catch(e){} }
     };
     function musInitPlayer(){
       if (musPlayer) return;
@@ -903,8 +979,12 @@ final class SpotifyWebDJController {
 
 /// Puente JS -> Swift. WebKit entrega en el hilo principal en la practica;
 /// el salto a MainActor del controlador hace el resto.
-private final class DJBridge: NSObject, WKScriptMessageHandler {
+private final class DJBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     nonisolated(unsafe) weak var owner: SpotifyWebDJController?
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        owner?.pageDied()
+    }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let owner, let body = message.body as? [String: Any] else { return }

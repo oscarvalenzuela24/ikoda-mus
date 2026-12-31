@@ -266,7 +266,7 @@ struct SpotifyDevicesShelf: View {
 
     private func move(to device: SpotifyDevice) {
         Task {
-            do { try await app.spotify.move(to: device) } catch { app.spotify.say(error.localizedDescription) }
+            do { try await app.spotify.move(to: device) } catch is CancellationError {} catch { app.spotify.say(error.localizedDescription) }
         }
     }
 
@@ -464,7 +464,9 @@ struct SpotifyDJCard: View {
         Task {
             defer { isStartingSongs = false }
             do {
-                try await app.spotifyPlayback.playDJ(player: player)
+                if try await !app.spotifyPlayback.playDJ(player: player) {
+                    app.spotify.say("Spotify no deja leer la lista del DJ a otras apps: suena una mezcla de tus Me gusta.")
+                }
             } catch SpotifyError.cancelled {
                 // Otra orden mandó mientras tanto.
             } catch {
