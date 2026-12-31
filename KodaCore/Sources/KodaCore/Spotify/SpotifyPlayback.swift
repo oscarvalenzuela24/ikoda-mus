@@ -342,7 +342,6 @@ public final class SpotifyPlayback {
 
     /// DJ aquí: la sesión oficial suena en el motor de Koda; empieza con la
     /// primera pista que resuelve y encola el resto en segundo plano.
-    @discardableResult
     public func playDJ(player: Player, shuffled: Bool = false) async throws {
         playGeneration += 1
         let generation = playGeneration
@@ -420,7 +419,7 @@ public final class SpotifyPlayback {
             var expected = playing
             var index = 0
             var failures = 0
-            func isOurs() -> Bool {
+            @MainActor func isOurs() -> Bool {
                 self.playGeneration == generation
                     && (player.externalQueue != nil || !player.externalSessionOwnsNowPlaying)
                     && !Set(player.activeSongIDs).isDisjoint(with: expected)

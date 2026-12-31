@@ -369,7 +369,7 @@ struct NowPlayingView: View {
                             .font(.scaled(.caption2))
                             .foregroundStyle(.white.opacity(0.55))
                             .lineLimit(1)
-                    } else if djActive {
+                    } else if djActive, let dj {
                         Text(dj.sourceName)
                             .font(.scaled(.caption2))
                             .foregroundStyle(.white.opacity(0.55))

@@ -203,6 +203,8 @@ struct MacRootView: View {
                     section = .search
                 }
                 searchFocused = true
+            // La pestaña de Spotify es solo del iPhone.
+            case .spotify: break
             }
         }
         .onChange(of: model.requestedMacSection) { _, requested in

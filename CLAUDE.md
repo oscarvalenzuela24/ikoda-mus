@@ -176,7 +176,7 @@ Koda-Info.plist      extra Info.plist keys: URL schemes koda:// and koda-spotify
 
 ## Machines
 
-Work happens on two machines. Check which one you're on before building anything.
+Work happens on several machines. Check which one you're on before building anything.
 
 ### The Intel Mac
 
@@ -195,6 +195,11 @@ Work happens on two machines. Check which one you're on before building anything
 - **The iPhone's live log (like `adb logcat`):** WSL can't see USB, but Windows' Apple Mobile Device Service (AltServer installs it) serves usbmuxd on `127.0.0.1:27015`. Bridge it to WSL's side with `python -I .scratchpad/usbmux-bridge.py 172.31.96.1` (Windows' address on the WSL network, `ip route` default gateway in WSL), then in WSL `USBMUXD_SOCKET_ADDRESS=172.31.96.1:27015 idevicesyslog --no-colors -p Koda -p mediaplaybackd -p audiomxd` (`.scratchpad/koda-syslog.sh`). It reuses the phone's existing trust of this PC (AMDS serves the pair record). AVPlayer's audio renders in `mediaplaybackd`, so its lines are the ones that explain silent playback.
 - **Large downloads** (more than 2–3 GB) go on `E:`, never `C:`.
 - Headless Edge renders HTML to images: `msedge.exe --headless=new --hide-scrollbars --window-size=1600,900 --virtual-time-budget=8000 --screenshot=out.png file:///…`. Python with Pillow is available.
+
+### The Fedora PC
+
+- **Compile check without CI:** `.scratchpad/check-local.sh` (about 20–60 s) builds the app for the iPhone with xtool 2.0 beta (Swift 6.4.3 in `~/.local/share/swift-6.4.3`, Xcode 27.0 in `~/.config/xtool`) from a copy in `~/.cache/mus-xtool`, then type-checks the KodaCore tests. Run it before every push. The copy leaves out the Icon Composer icon and the iOS 27 Siri schemas, which xtool can't build.
+- **Never ship its app:** xtool doesn't generate App Intents metadata (widget buttons, controls, Siri). The .ipa comes from CI, and the tests only run there.
 
 ### Both
 
